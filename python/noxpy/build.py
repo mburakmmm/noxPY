@@ -577,6 +577,52 @@ def _compile_and_audit_extension(
                 )
             has_lld = bool(shutil.which("lld-link") or Path(cc).with_name("lld-link.exe").is_file())
             drop_lib = "python3.lib" if gil_disabled else "python3t.lib"
+            ntdll_def = work / "ntdll_extra.def"
+            ntdll_def.write_text(
+                "LIBRARY ntdll.dll\nEXPORTS\nLdrRegisterDllNotification\nLdrUnregisterDllNotification\n",
+                encoding="utf-8",
+            )
+            ntdll_lib = work / "ntdll_extra.lib"
+            is_arm64 = platform.machine().lower() in ("arm64", "aarch64")
+            dlltool = shutil.which("llvm-dlltool") or (
+                str(Path(cc).with_name("llvm-dlltool.exe"))
+                if Path(cc).with_name("llvm-dlltool.exe").is_file()
+                else None
+            )
+            lld_exe = shutil.which("lld-link") or (
+                str(Path(cc).with_name("lld-link.exe"))
+                if Path(cc).with_name("lld-link.exe").is_file()
+                else None
+            )
+            lib_cmds: list[list[str]] = []
+            if dlltool:
+                lib_cmds.append(
+                    [dlltool, "-m", "arm64" if is_arm64 else "i386:x86-64", "-d", str(ntdll_def), "-l", str(ntdll_lib)]
+                )
+            if lld_exe:
+                lib_cmds.append(
+                    [
+                        lld_exe,
+                        "/lib",
+                        f"/def:{ntdll_def}",
+                        f"/machine:{'arm64' if is_arm64 else 'x64'}",
+                        f"/out:{ntdll_lib}",
+                    ]
+                )
+            if shutil.which("lib"):
+                lib_cmds.append(
+                    [
+                        "lib",
+                        "/nologo",
+                        f"/def:{ntdll_def}",
+                        f"/machine:{'ARM64' if is_arm64 else 'X64'}",
+                        f"/out:{ntdll_lib}",
+                    ]
+                )
+            for lcmd in lib_cmds:
+                res = subprocess.run(lcmd, capture_output=True, text=True)
+                if res.returncode == 0 and ntdll_lib.is_file():
+                    break
             link_cmd = [
                 cc,
                 *(["-fuse-ld=lld"] if has_lld else []),
@@ -598,6 +644,7 @@ def _compile_and_audit_extension(
                 "-ladvapi32",
                 "-luser32",
                 "-lntdll",
+                *([str(ntdll_lib)] if ntdll_lib.is_file() else []),
                 "-lkernel32",
             ]
         else:

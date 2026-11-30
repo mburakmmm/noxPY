@@ -47,6 +47,51 @@ generate-stubs = true
             self.assertEqual(cfg.leaf_name, "_native")
             self.assertEqual(cfg.abi, "abi3t")
             self.assertTrue(cfg.free_threaded)
+            self.assertEqual(cfg.export_mode, "explicit")
+            self.assertFalse(cfg.strict_export)
+
+    def test_valid_public_export_and_specialize(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_toml(
+                Path(td),
+                """
+[project]
+name = "atlas-py"
+version = "0.1.0"
+requires-python = ">=3.15"
+
+[tool.noxpy]
+module-name = "atlas_py"
+source = "values.nox"
+export = "public"
+export-modules = ["errors", "stats"]
+specialize = ["Series[float]=FloatSeries"]
+strict-export = true
+""",
+            )
+            cfg = load_pyproject(p)
+            self.assertEqual(cfg.export_mode, "public")
+            self.assertEqual(cfg.export_modules, ("errors", "stats"))
+            self.assertEqual(cfg.specialize, ("Series[float]=FloatSeries",))
+            self.assertTrue(cfg.strict_export)
+
+            bad_spec = _write_toml(
+                Path(td),
+                """
+[project]
+name = "atlas-py"
+version = "0.1.0"
+requires-python = ">=3.15"
+
+[tool.noxpy]
+module-name = "atlas_py"
+source = "values.nox"
+specialize = ["NotASpec"]
+""",
+            )
+            with self.assertRaises(NoxPyError) as ctx:
+                load_pyproject(bad_spec)
+            self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
 
     def test_rejects_python_below_315(self) -> None:
         with tempfile.TemporaryDirectory() as td:

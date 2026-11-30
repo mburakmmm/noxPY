@@ -29,7 +29,7 @@ class TestPkgBridge(unittest.TestCase):
         (root / "core.nox").write_text(
             net_line
             + """
-__all__: list[str] = ["add_nums", "greet_opt", "scale_list", "gen_id", "bad_obj", "Widget", "OpaqueWidget", "Box", "_private_fn"]
+__all__: list[str] = ["add_nums", "greet_opt", "scale_list", "gen_id", "var_bad", "Widget", "Box", "_private_fn"]
 
 def _private_fn(x: int) -> int:
     return x
@@ -49,7 +49,7 @@ def scale_list(xs: list[float], factor: float = 2.0) -> list[float]:
 def gen_id[T](x: T) -> T:
     return x
 
-def bad_obj(w: Widget) -> int:
+def var_bad(*args: int) -> int:
     return 0
 
 class Widget:
@@ -58,10 +58,6 @@ class Widget:
         self.x = x
     def bump(self, d: int = 1) -> int:
         return self.x + d
-
-class OpaqueWidget:
-    def __init__(self, w: Widget) -> None:
-        pass
 
 class Box[T]:
     v: T
@@ -75,12 +71,13 @@ class Box[T]:
     def test_inspect_compatibility_classifications_and_subinterpreter_warnings(self) -> None:
         with tempfile.TemporaryDirectory(prefix="noxpy-bridge-unit-") as td:
             pkg = self._make_sample_pkg(Path(td) / "samplepkg", include_unsafe_net=True)
-            rep = inspect_nox_package(pkg)
+            rep = inspect_nox_package(pkg, modules=["core"])
             self.assertEqual(rep["package"], "samplepkg")
             self.assertEqual(rep["version"], "0.3.1")
-            self.assertEqual(rep["modules_scanned"], ["core"])
+            self.assertIn("core", rep["modules_scanned"])
             self.assertFalse(rep["subinterpreter_safe"])
-            self.assertIn("nox.http", rep["subinterpreter_warnings"]["core"])
+            all_unsafe = [m for vals in rep["subinterpreter_warnings"].values() for m in vals]
+            self.assertIn("nox.http", all_unsafe)
 
             exp_names = [f["name"] for f in rep["exportable"]]
             self.assertEqual(exp_names, ["add_nums", "greet_opt", "scale_list"])
@@ -93,11 +90,15 @@ class Box[T]:
 
             spec_symbols = [x.get("name") or x.get("symbol") for x in rep["needs_specialization"]]
             self.assertIn("gen_id", spec_symbols)
-            self.assertIn("core.Box[T]", spec_symbols)
+            self.assertTrue(any(s in ("core.Box", "core.Box[T]") for s in spec_symbols), spec_symbols)
 
             unsup_symbols = [x.get("name") or x.get("symbol") for x in rep["unsupported"]]
-            self.assertIn("bad_obj", unsup_symbols)
-            self.assertIn("core.OpaqueWidget", unsup_symbols)
+            self.assertIn("var_bad", unsup_symbols)
+
+            # With --specialize, generic function becomes exportable under compiler discovery
+            if rep.get("discovery_backend") == "noxc":
+                rep_sp = inspect_nox_package(pkg, modules=["core"], specialize=["gen_id[int]=gen_id_i64"])
+                self.assertIn("gen_id_i64", [f["name"] for f in rep_sp["exportable"]])
 
     def test_generate_wrapper_and_config_export_key(self) -> None:
         with tempfile.TemporaryDirectory(prefix="noxpy-bridge-gen-") as td:
@@ -155,7 +156,7 @@ class Box[T]:
             pkg = self._make_sample_pkg(tmp / "samplepkg")
             env = {"PYTHONPATH": str(ROOT / "python"), "PATH": ""}
             chk = subprocess.run(
-                [sys.executable, "-m", "noxpy", "check", "--compatibility", str(pkg), "--json"],
+                [sys.executable, "-m", "noxpy", "check", "--compatibility", str(pkg), "--modules", "core", "--json"],
                 env=env,
                 capture_output=True,
                 text=True,

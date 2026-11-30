@@ -496,8 +496,224 @@ def _detect_git_remote(pkg_root: Path) -> str | None:
     return None
 
 
-def inspect_nox_package(pkg_dir: str | Path, *, modules: list[str] | None = None) -> dict[str, Any]:
-    """Inspect an unmodified Nox package (`nox.json`) and emit a binding compatibility report."""
+def _find_noxc_optional() -> str | None:
+    import os
+    import shutil
+
+    exe_suffix = ".exe" if __import__("sys").platform == "win32" else ""
+    cand = os.environ.get("NOXC") or shutil.which("noxc")
+    if cand:
+        return cand
+    home_cand = Path.home() / ".nox-lang" / "bin" / f"noxc{exe_suffix}"
+    if home_cand.is_file():
+        return str(home_cand)
+    return None
+
+
+def _schema_v2_default_to_literal(raw_def: Any) -> str | None:
+    if raw_def is None:
+        return None
+    if isinstance(raw_def, str):
+        return raw_def
+    if not isinstance(raw_def, dict):
+        return None
+    dt = raw_def.get("type")
+    val = raw_def.get("value")
+    if dt == "none":
+        return "None"
+    if dt == "bool":
+        return "True" if bool(val) else "False"
+    if dt == "int":
+        return str(int(val))
+    if dt == "float":
+        return repr(float(val))
+    if dt == "str":
+        return json.dumps(str(val))
+    if dt == "bytes" and isinstance(raw_def.get("hex"), str):
+        raw_b = bytes.fromhex(raw_def["hex"])
+        return repr(raw_b)
+    return None
+
+
+def _convert_v2_params(params: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for p in params:
+        out.append(
+            {
+                "name": str(p["name"]),
+                "type": str(p["type"]),
+                "kind": str(p.get("kind") or "positional_or_keyword"),
+                "default": _schema_v2_default_to_literal(p.get("default")),
+            }
+        )
+    return out
+
+
+def _inspect_via_noxc(
+    root: Path,
+    *,
+    modules: list[str] | None = None,
+    specialize: list[str] | None = None,
+) -> dict[str, Any] | None:
+    noxc = _find_noxc_optional()
+    if not noxc:
+        return None
+    cmd = [noxc, "expand", "--public-api", "--json"]
+    if modules:
+        cmd.extend(["--modules", ",".join(modules)])
+    if specialize:
+        for sp in specialize:
+            cmd.extend(["--specialize", sp])
+    cmd.append(str(root))
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or int(data.get("schema_version") or 0) < 2:
+        return None
+
+    exportable: list[dict[str, Any]] = []
+    exportable_classes: list[dict[str, Any]] = []
+    exportable_exceptions: list[dict[str, Any]] = []
+    needs_spec: list[dict[str, Any]] = []
+    unsupported: list[dict[str, Any]] = []
+
+    for sym in data.get("symbols") or []:
+        kind = str(sym.get("kind") or "")
+        compat = str(sym.get("compatibility") or "unsupported")
+        mod_name = str(sym.get("module") or "")
+        name = str(sym.get("name") or "")
+        reason = sym.get("reason_detail") or sym.get("reason_code")
+        reason_code = sym.get("reason_code")
+
+        if kind == "function":
+            entry_info: dict[str, Any] = {
+                "module": mod_name,
+                "name": name,
+                "is_async": bool(sym.get("is_async", False)),
+                "params": _convert_v2_params(sym.get("params") or []),
+                "return_type": str(sym.get("return_type") or "None"),
+            }
+            if compat == "exportable":
+                exportable.append(entry_info)
+            elif compat == "needs_specialization":
+                entry_info["reason"] = reason or "generic requires specialization"
+                if reason_code:
+                    entry_info["reason_code"] = reason_code
+                needs_spec.append(entry_info)
+            else:
+                entry_info["reason"] = reason or "unsupported function signature"
+                if reason_code:
+                    entry_info["reason_code"] = reason_code
+                unsupported.append(entry_info)
+        elif kind == "class":
+            if compat == "exportable":
+                ctor_raw = sym.get("constructor")
+                ctor_out = {"params": _convert_v2_params(ctor_raw.get("params") or [])} if isinstance(ctor_raw, dict) else None
+                methods_out: list[dict[str, Any]] = []
+                for m in sym.get("methods") or []:
+                    if m.get("compatibility", "exportable") != "exportable":
+                        continue
+                    methods_out.append(
+                        {
+                            "name": str(m["name"]),
+                            "method_kind": str(m.get("method_kind") or "instance"),
+                            "is_async": bool(m.get("is_async", False)),
+                            "params": _convert_v2_params(m.get("params") or []),
+                            "return_type": str(m.get("return_type") or "None"),
+                        }
+                    )
+                exportable_classes.append(
+                    {
+                        "module": mod_name,
+                        "name": name,
+                        "constructor": ctor_out,
+                        "methods": methods_out,
+                    }
+                )
+            elif compat == "needs_specialization":
+                needs_spec.append(
+                    {
+                        "module": mod_name,
+                        "symbol": f"{mod_name}.{name}",
+                        "kind": "class",
+                        "reason": reason or "generic class requires specialization",
+                        "reason_code": reason_code,
+                    }
+                )
+            else:
+                unsupported.append(
+                    {
+                        "module": mod_name,
+                        "symbol": f"{mod_name}.{name}",
+                        "kind": "class",
+                        "reason": reason or "unsupported class",
+                        "reason_code": reason_code,
+                    }
+                )
+        elif kind == "exception":
+            if compat == "exportable":
+                exportable_exceptions.append(
+                    {
+                        "module": mod_name,
+                        "name": name,
+                        "base": str(sym.get("base") or "Exception"),
+                    }
+                )
+            else:
+                unsupported.append(
+                    {
+                        "module": mod_name,
+                        "symbol": f"{mod_name}.{name}",
+                        "kind": "exception",
+                        "reason": reason or "unsupported exception",
+                        "reason_code": reason_code,
+                    }
+                )
+
+    unsafe_list = [str(x) for x in (data.get("unsafe_stdlib_imports") or [])]
+    return {
+        "package": str(data.get("package") or root.name),
+        "version": str(data.get("version") or "0.0.0"),
+        "package_root": str(root),
+        "git_remote": _detect_git_remote(root),
+        "git_rev": _resolve_git_ref(root, None),
+        "discovery_backend": "noxc",
+        "modules_scanned": [str(m) for m in (data.get("modules") or [])],
+        "subinterpreter_safe": bool(data.get("subinterpreter_safe", len(unsafe_list) == 0)),
+        "subinterpreter_warnings": {"package": unsafe_list} if unsafe_list else {},
+        "intra_package_imports": {},
+        "summary": {
+            "exportable_count": len(exportable),
+            "exportable_class_count": len(exportable_classes),
+            "exportable_exception_count": len(exportable_exceptions),
+            "needs_specialization_count": len(needs_spec),
+            "unsupported_count": len(unsupported),
+            "intra_package_import_modules": 0,
+        },
+        "exportable": exportable,
+        "exportable_classes": exportable_classes,
+        "exportable_exceptions": exportable_exceptions,
+        "needs_specialization": needs_spec,
+        "unsupported": unsupported,
+    }
+
+
+def inspect_nox_package(
+    pkg_dir: str | Path,
+    *,
+    modules: list[str] | None = None,
+    specialize: list[str] | None = None,
+) -> dict[str, Any]:
+    """Inspect an unmodified Nox package (`nox.json`) and emit a binding compatibility report.
+
+    Uses compiler-owned `noxc expand --public-api --json` (UR-016.2) when available,
+    falling back to the local AST/regex scanner only if `noxc` is absent or cannot resolve
+    an offline synthetic fixture.
+    """
     root = Path(pkg_dir).resolve()
     manifest_p = root / "nox.json"
     if not manifest_p.is_file():
@@ -510,6 +726,10 @@ def inspect_nox_package(pkg_dir: str | Path, *, modules: list[str] | None = None
         manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise NoxPyError("NPY-E-CONFIG", f"Invalid nox.json in {root}: {exc}") from exc
+
+    compiler_report = _inspect_via_noxc(root, modules=modules, specialize=specialize)
+    if compiler_report is not None:
+        return compiler_report
 
     pkg_name = str(manifest.get("name") or root.name)
     pkg_version = str(manifest.get("version") or "0.0.0")
@@ -616,6 +836,7 @@ def inspect_nox_package(pkg_dir: str | Path, *, modules: list[str] | None = None
         "package_root": str(root),
         "git_remote": _detect_git_remote(root),
         "git_rev": _resolve_git_ref(root, None),
+        "discovery_backend": "regex_fallback",
         "modules_scanned": scanned_names,
         "subinterpreter_safe": len(unsafe_mods) == 0,
         "subinterpreter_warnings": unsafe_mods,
@@ -623,12 +844,14 @@ def inspect_nox_package(pkg_dir: str | Path, *, modules: list[str] | None = None
         "summary": {
             "exportable_count": len(exportable),
             "exportable_class_count": len(exportable_classes),
+            "exportable_exception_count": 0,
             "needs_specialization_count": len(needs_spec),
             "unsupported_count": len(unsupported),
             "intra_package_import_modules": len(intra_mods),
         },
         "exportable": exportable,
         "exportable_classes": exportable_classes,
+        "exportable_exceptions": [],
         "needs_specialization": needs_spec,
         "unsupported": unsupported,
     }
@@ -663,6 +886,8 @@ def generate_package_wrapper(
     module_name: str | None = None,
     modules: list[str] | None = None,
     select: list[str] | None = None,
+    specialize: list[str] | None = None,
+    strict_export: bool = False,
     git_ref: str | None = None,
     repo_url: str | None = None,
     portable: bool = False,
@@ -672,7 +897,7 @@ def generate_package_wrapper(
 ) -> dict[str, Any]:
     """Generate a thin NoxPy wrapper extension project referencing an unmodified Nox package via `nox.json`."""
     root = Path(pkg_dir).resolve()
-    report = inspect_nox_package(root, modules=modules)
+    report = inspect_nox_package(root, modules=modules, specialize=specialize)
     pkg_name = str(report["package"])
     pkg_alias = re.sub(r"[^A-Za-z0-9_]", "_", pkg_name).lower()
     if not IDENT_RE.match(pkg_alias) or pkg_alias == "nox":
@@ -769,6 +994,11 @@ def generate_package_wrapper(
     ]
     if multi_module:
         toml_lines.append('python-source = "python"')
+    if specialize:
+        spec_list = ", ".join(json.dumps(s) for s in specialize)
+        toml_lines.append(f"specialize = [{spec_list}]")
+    if strict_export:
+        toml_lines.append("strict-export = true")
     toml_lines.extend(
         [
             'backend = "llvm"',

@@ -50,14 +50,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 def _cmd_check(args: argparse.Namespace) -> int:
     if args.compatibility:
         mods = [m for m in (args.modules or "").split(",") if m.strip()] or None
-        report = inspect_nox_package(args.compatibility, modules=mods)
+        specs = [s for s in (args.specialize or []) if s.strip()] or None
+        report = inspect_nox_package(args.compatibility, modules=mods, specialize=specs)
         if args.json:
             sys.stdout.write(json.dumps(report, indent=2) + "\n")
         else:
             s = report["summary"]
             print(
-                f"Package: {report['package']} {report['version']} "
+                f"Package: {report['package']} {report['version']} [{report.get('discovery_backend', 'noxc')}] "
                 f"(exportable={s['exportable_count']}, "
+                f"classes={s.get('exportable_class_count', 0)}, "
                 f"needs_specialization={s['needs_specialization_count']}, "
                 f"unsupported={s['unsupported_count']}, "
                 f"subinterpreter_safe={report['subinterpreter_safe']})"
@@ -189,6 +191,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.from_nox_package:
         mods = [m for m in (args.modules or "").split(",") if m.strip()] or None
         sel = [s for s in (args.select or "").split(",") if s.strip()] or None
+        specs = [s for s in (args.specialize or []) if s.strip()] or None
         out_dir = Path(args.out).resolve() if args.out else Path(args.project).resolve()
         res = generate_package_wrapper(
             args.from_nox_package,
@@ -196,6 +199,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
             module_name=args.module_name,
             modules=mods,
             select=sel,
+            specialize=specs,
+            strict_export=bool(args.strict_export),
             git_ref=args.git_ref,
             repo_url=args.repo_url,
             portable=bool(args.portable),
@@ -243,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("--inspect", action="store_true", help="Invoke noxc expand --json on source.")
     p_chk.add_argument("--compatibility", help="Inspect an existing Nox package dir for Python binding compatibility.")
     p_chk.add_argument("--modules", help="Comma-separated module filter for --compatibility.")
+    p_chk.add_argument("--specialize", action="append", help="Concrete generic specialization 'G[T]=Name'.")
     p_chk.add_argument("--json", action="store_true")
     p_chk.set_defaults(func=_cmd_check)
 
@@ -284,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--module-name", help="Python module name for generated wrapper.")
     p_init.add_argument("--modules", help="Comma-separated Nox module names to inspect/wrap.")
     p_init.add_argument("--select", help="Comma-separated exported function/class names to include.")
+    p_init.add_argument("--specialize", action="append", help="Concrete generic specialization 'G[T]=Name'.")
+    p_init.add_argument("--strict-export", action="store_true", help="Fail if any selected symbol cannot cross Host ABI.")
     p_init.add_argument("--repo-url", help="Explicit git remote URL for portable nox.json dependencies.")
     p_init.add_argument("--git-ref", help="Explicit git commit/tag/branch ref for nox.json dependencies.")
     p_init.add_argument("--portable", action="store_true", help="Resolve git origin remote URL instead of local path.")

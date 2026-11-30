@@ -146,7 +146,7 @@ jobs:
           path: build_ci/_noxpy_shim_test.abi3t.so
 
   native-nox-end-to-end:
-    name: Native Nox Toolchain E2E (${{ matrix.os }} / v2.2.95)
+    name: Native Nox Toolchain E2E (${{ matrix.os }} / v2.2.116)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -164,20 +164,20 @@ jobs:
         with:
           python-version: "3.15t"
           allow-prereleases: true
-      - name: Install SHA-256 verified nox-lang v2.2.95
+      - name: Install SHA-256 verified nox-lang v2.2.116
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.nox-lang" /tmp/nox-dl
           if [ "${{ runner.os }}" = "macOS" ]; then
-            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.95/nox-lang-v2.2.95-macos-arm64.tar.gz"
-            SHA="f0a8e51edadbb8533153d0834334e397188f669cc8943dc9c5c09aab504d6234"
+            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-macos-arm64.tar.gz"
+            SHA="20cd2b814a560696ec58576ad8ee3e3e2e4a4f447204e2c01ec21e2e94fac7ad"
             TAR="/tmp/nox-dl/nox.tar.gz"
             curl -fsSL "$URL" -o "$TAR"
             echo "$SHA  $TAR" | shasum -a 256 -c -
           else
-            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.95/nox-lang-v2.2.95-linux-x64.tar.gz"
-            SHA="8b49098bf6c5b6072e58a7246ced294dd7888ad614099920ba5cfd4190942539"
+            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-linux-x64.tar.gz"
+            SHA="9ab7e9e701587cd4ed8bf1d99b332d2ec11d0ecd711054eb21e7c70d7a331480"
             TAR="/tmp/nox-dl/nox.tar.gz"
             curl -fsSL "$URL" -o "$TAR"
             echo "$SHA  $TAR" | sha256sum -c -
@@ -188,16 +188,17 @@ jobs:
       - name: Install uv
         run: |
           "${{ steps.py_gil.outputs.python-path }}" -m pip install --quiet uv
-      - name: Run Nox language tests, fuzz, Phase 3A heap types, and Phase 1–6 real wheels
+      - name: Run Nox language tests, UR-016 reproducer, fuzz, Phase 3A heap types, and Phase 1–7B real wheels
         env:
           NOXPY_REQUIRE_NATIVE: "1"
           NOXPY_PYTHON_315T: ${{ steps.py_ft.outputs.python-path }}
         run: |
           noxc test tests/nox
+          ./tests/reproducers/ur016_universal_package_bindings.sh
           "${{ steps.py_gil.outputs.python-path }}" -m unittest discover -s tests/fuzz -v
           "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/unit/test_phase3_heap_types.py -v
-          "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase1_wheels.py tests/packaging/test_phase2_packaging.py tests/packaging/test_phase3_classes.py tests/packaging/test_phase4_callbacks_async.py tests/packaging/test_phase5_buffers_atlas.py tests/packaging/test_phase6_arrow_noxen_subinterp.py tests/packaging/test_phase6_5_hardening.py tests/packaging/test_phase6_5_universal_packages.py tests/stress/test_phase7a_soak.py -v
-      - name: Verify pinned real upstream Noxen E2E (3.15 + 3.15t)
+          "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase1_wheels.py tests/packaging/test_phase2_packaging.py tests/packaging/test_phase3_classes.py tests/packaging/test_phase4_callbacks_async.py tests/packaging/test_phase5_buffers_atlas.py tests/packaging/test_phase6_arrow_noxen_subinterp.py tests/packaging/test_phase6_5_hardening.py tests/packaging/test_phase6_5_universal_packages.py tests/packaging/test_phase7b_ur016_ecosystem.py tests/stress/test_phase7a_soak.py -v
+      - name: Verify pinned real upstream Noxen & Atlas E2E (3.15 + 3.15t)
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}/python
@@ -211,18 +212,29 @@ jobs:
             --from-nox-package "$WORK/noxen" \
             --out "$WORK/noxen_wrap" \
             --module-name noxen_upstream \
-            --modules validators \
-            --select is_valid_email,is_valid_date,is_valid_time,is_valid_ipv4,is_valid_int \
+            --modules validators,errors \
+            --select is_valid_email,is_valid_date,is_valid_time,is_valid_ipv4,is_valid_int,FieldError \
             --portable --fetch --json
           "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/noxen_wrap" --out-dir "$WORK/dist" --release --json
-          WHL="$(ls "$WORK"/dist/noxpy_noxen-*.whl)"
+
+          git clone --quiet https://github.com/mburakmmm/atlas.git "$WORK/atlas"
+          git -C "$WORK/atlas" checkout --quiet bf5336f5ad2d0c3c43b90f930dec2c5c8a2db1be
+          "${{ steps.py_gil.outputs.python-path }}" -m noxpy init \
+            --from-nox-package "$WORK/atlas" \
+            --out "$WORK/atlas_wrap" \
+            --module-name atlas_upstream \
+            --modules values \
+            --select checked_add_int64,is_nan,is_inf \
+            --portable --fetch --json
+          "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/atlas_wrap" --out-dir "$WORK/dist" --release --json
+
           IDX=0
           for PY in "${{ steps.py_gil.outputs.python-path }}" "${{ steps.py_ft.outputs.python-path }}"; do
             IDX=$((IDX + 1))
             V="$WORK/venv_$IDX"
             uv venv --quiet --python "$PY" "$V"
-            uv pip install --quiet --python "$V/bin/python" "$WHL"
-            "$V/bin/python" -c 'import noxen_upstream as nx; assert nx.is_valid_email("alice@example.org") is True; assert nx.is_valid_ipv4("192.168.1.1") is True'
+            uv pip install --quiet --python "$V/bin/python" "$WORK"/dist/*.whl
+            "$V/bin/python" -c 'import noxen_upstream as nx, atlas_upstream as ax; assert nx.is_valid_email("alice@example.org") is True; assert nx.is_valid_ipv4("192.168.1.1") is True; fe = nx.FieldError("e", "bad", "m", "s", "i"); assert "[bad]" in str(fe); assert ax.checked_add_int64(20, 22) == 42; assert ax.is_nan(float("nan")) is True'
           done
       - name: Verify Linux manylinux glibc audit & full-runtime UBSan link
         if: runner.os == 'Linux'
@@ -256,7 +268,7 @@ jobs:
             "${{ steps.py_ft.outputs.python-path }}" -c 'import sys, hello; assert not sys._is_gil_enabled(); assert hello.add(20, 22) == 42; assert not sys._is_gil_enabled()'
 
   windows-nox-native-e2e:
-    name: Windows Native .pyd E2E (windows-latest / v2.2.95)
+    name: Windows Native .pyd E2E (windows-latest / v2.2.116)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -270,13 +282,13 @@ jobs:
         with:
           python-version: "3.15t"
           allow-prereleases: true
-      - name: Install SHA-256 verified nox-lang v2.2.95 (Windows x64)
+      - name: Install SHA-256 verified nox-lang v2.2.116 (Windows x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $zip = Join-Path $env:RUNNER_TEMP "nox-lang-windows-x64.zip"
-          $url = "https://github.com/mburakmmm/nox-lang/releases/download/v2.2.95/nox-lang-v2.2.95-windows-x64.zip"
-          $expected = "2e9ee9b66cc2ba6e96d85651fdbfb5996c90dd1e942c9e0d91a37be8a7bdc956"
+          $url = "https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-windows-x64.zip"
+          $expected = "a85ebd5b8c463ed4802bfa6f4c27b7c597bfaff2f1a4c7ec9d62f8708b1ef0fb"
           Invoke-WebRequest -Uri $url -OutFile $zip
           $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "SHA-256 mismatch: expected $expected, got $actual" }
@@ -291,7 +303,7 @@ jobs:
         shell: pwsh
         run: |
           & "${{ steps.py_gil.outputs.python-path }}" -m pip install --quiet uv
-      - name: Run unit tests, noxc --emit-obj, and Windows abi3t .pyd dual-mode E2E
+      - name: Run unit tests and full Windows Nox .pyd wheels (3.15 abi3 + 3.15t abi3t)
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}\python
@@ -302,43 +314,24 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "noxpy-win-e2e"
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           New-Item -ItemType Directory -Path $work | Out-Null
-          # Verify upstream noxc --host-abi --emit-obj produces COFF object cleanly (full noxrt.o link awaits UR-017)
-          noxc build --backend llvm --host-abi --module-name hello --emit-obj -o "$work\hello_nox.obj" examples\hello\src\hello.nox
-          if ($LASTEXITCODE -ne 0) { throw "noxc --emit-obj failed (exit $LASTEXITCODE)" }
-          # Build, PE32+-audit, and test real Windows abi3 (.pyd -> python3.dll) and abi3t (.pyd -> python3t.dll)
-          $pyIncGil = & "${{ steps.py_gil.outputs.python-path }}" -c "import sysconfig; print(sysconfig.get_path('include'))"
-          $pyBaseGil = & "${{ steps.py_gil.outputs.python-path }}" -c "import sys; print(sys.base_prefix)"
-          $py3Lib = Join-Path $pyBaseGil "libs\python3.lib"
-          $pydGil = Join-Path $work "_noxpy_shim_test.pyd"
-          clang -fuse-ld=lld -std=c11 -O2 -Wall -Wextra -Werror -shared `
-            -Inative\include "-I$pyIncGil" -o $pydGil `
-            tests\unit\shim_test_ext.c native\cpython\noxpy_shim.c $py3Lib `
-            "-Wl,/EXPORT:PyModExport__noxpy_shim_test" `
-            "-Wl,/NODEFAULTLIB:python3t.lib" "-Wl,/NODEFAULTLIB:python315.lib" "-Wl,/NODEFAULTLIB:python315t.lib"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15 .pyd clang/lld-link failed (exit $LASTEXITCODE)" }
-          & "${{ steps.py_gil.outputs.python-path }}" -c "from noxpy.audit import audit_extension_binary; r = audit_extension_binary(r'$pydGil', 'PyModExport__noxpy_shim_test'); print('PE_AUDIT_315_OK', r.exports, r.dependencies)"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15 PE32+ audit failed (exit $LASTEXITCODE)" }
-          $env:PYTHONPATH = $work
-          & "${{ steps.py_gil.outputs.python-path }}" -c "import sys, _noxpy_shim_test as m; assert sys._is_gil_enabled() is True; assert m.rt_i64(42) == 42; assert m.rt_str('a\x00b') == 'a\x00b'; print('WIN_315_OK')"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15 .pyd check failed (exit $LASTEXITCODE)" }
 
-          $workFt = Join-Path $work "ft"
-          New-Item -ItemType Directory -Path $workFt | Out-Null
-          $pyIncFt = & "${{ steps.py_ft.outputs.python-path }}" -c "import sysconfig; print(sysconfig.get_path('include'))"
-          $pyBaseFt = & "${{ steps.py_ft.outputs.python-path }}" -c "import sys; print(sys.base_prefix)"
-          $py3tLib = Join-Path $pyBaseFt "libs\python3t.lib"
-          $pydFt = Join-Path $workFt "_noxpy_shim_test.pyd"
-          clang -fuse-ld=lld -std=c11 -O2 -Wall -Wextra -Werror -shared `
-            -Inative\include "-I$pyIncFt" -o $pydFt `
-            tests\unit\shim_test_ext.c native\cpython\noxpy_shim.c $py3tLib `
-            "-Wl,/EXPORT:PyModExport__noxpy_shim_test" `
-            "-Wl,/NODEFAULTLIB:python3.lib" "-Wl,/NODEFAULTLIB:python315.lib" "-Wl,/NODEFAULTLIB:python315t.lib"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15t .pyd clang/lld-link failed (exit $LASTEXITCODE)" }
-          & "${{ steps.py_ft.outputs.python-path }}" -c "import sys; sys.path.insert(0, r'${{ github.workspace }}\python'); from noxpy.audit import audit_extension_binary; r = audit_extension_binary(r'$pydFt', 'PyModExport__noxpy_shim_test'); print('PE_AUDIT_315T_OK', r.exports, r.dependencies)"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15t PE32+ audit failed (exit $LASTEXITCODE)" }
-          $env:PYTHONPATH = $workFt
-          & "${{ steps.py_ft.outputs.python-path }}" -c "import sys, _noxpy_shim_test as m; assert sys._is_gil_enabled() is False; assert m.rt_i64(42) == 42; assert m.rt_str('a\x00b') == 'a\x00b'; assert sys._is_gil_enabled() is False; print('WIN_315T_OK')"
-          if ($LASTEXITCODE -ne 0) { throw "Windows 3.15t .pyd check failed (exit $LASTEXITCODE)" }
+          foreach ($pair in @(
+            @("315", "${{ steps.py_gil.outputs.python-path }}", "abi3", "True"),
+            @("315t", "${{ steps.py_ft.outputs.python-path }}", "abi3t", "False")
+          )) {
+            $lbl = $pair[0]; $py = $pair[1]; $abi = $pair[2]; $expGil = $pair[3]
+            $proj = "$work\hello-$lbl"
+            Copy-Item -Recurse "examples\hello" $proj
+            & $py -m noxpy build $proj --out-dir "$work\dist-$lbl" --release --json
+            if ($LASTEXITCODE -ne 0) { throw "noxpy build failed on $lbl (exit $LASTEXITCODE)" }
+            $whl = (Get-ChildItem "$work\dist-$lbl\*-cp315-$abi-win_amd64.whl" | Select-Object -First 1).FullName
+            if (-not $whl) { throw "Expected win_amd64 ($abi) wheel not found" }
+            $vdir = "$work\venv-$lbl"
+            uv venv --quiet --python $py $vdir
+            uv pip install --quiet --python "$vdir\Scripts\python.exe" $whl
+            & "$vdir\Scripts\python.exe" -c "import sys, hello; assert sys._is_gil_enabled() is $expGil; assert hello.add(20, 22) == 42; assert sys._is_gil_enabled() is $expGil; print('WIN_NOX_PYD_OK', '$abi', sys._is_gil_enabled())"
+            if ($LASTEXITCODE -ne 0) { throw "Windows $lbl .pyd execution failed (exit $LASTEXITCODE)" }
+          }
 
   ci-summary:
     name: CI Gate Summary

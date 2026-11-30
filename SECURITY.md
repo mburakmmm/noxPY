@@ -17,7 +17,7 @@ Reproducible data races, use-after-free, double-free, refcount corruption, or AB
 | Version / Phase | Status | Security Fixes |
 |---|---|---|
 | `0.0.x` (Phase 0 feasibility) | Pre-release development | Best effort on `main` |
-| `0.1.0a*` – `0.6.*` (Phases 1–6) | Pre-1.0 alphas/betas | Latest pre-release only |
+| `0.1.0a*` – `0.7.*` (Phases 1–7A/B) | Pre-1.0 alphas/betas | Latest pre-release only |
 | `1.0.x` (Phase 7) | Planned stable | Supported per release policy |
 
 ## Reporting a Vulnerability

@@ -96,4 +96,10 @@ _expect_cfg_err(
 
 _expect_cfg_err("not valid toml = = =", "NPY-E-CONFIG", "malformed toml rejected")
 
+_expect_cfg_err(
+    '[project]\nname = "a"\nversion = "0.1.0"\nrequires-python = ">=3.15"\n\n[tool.noxpy]\nmodule-name = "a"\nsource = "a.nox"\nspecialize = ["BadSpec"]\n',
+    "NPY-E-CONFIG",
+    "invalid specialize rejected",
+)
+
 print("config_test passed")

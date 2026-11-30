@@ -144,8 +144,8 @@ def _find_nox_toolchain() -> tuple[Path, Path, Path, str, str, str]:
         noxrt_p = Path(noxrt_env).resolve()
     elif sys.platform == "win32":
         noxrt_p = next(
-            (c.resolve() for c in (prefix / "lib" / "noxrt.obj", prefix / "lib" / "noxrt.o", prefix / "lib" / "noxrt.lib") if c.is_file()),
-            (prefix / "lib" / "noxrt.obj").resolve(),
+            (c.resolve() for c in (prefix / "lib" / "noxrt.lib", prefix / "lib" / "noxrt.obj", prefix / "lib" / "noxrt.o") if c.is_file()),
+            (prefix / "lib" / "noxrt.lib").resolve(),
         )
     else:
         noxrt_p = (prefix / "lib" / "noxrt.o").resolve()
@@ -257,14 +257,23 @@ def format_metadata_text(cfg: NoxPyProjectConfig, *, summary: str | None = None)
     return "\n".join(lines) + "\n"
 
 
+def _wheel_abi_tags(plat_tag: str) -> tuple[str, tuple[str, ...]]:
+    """Return `(wheel_abi_part, tuple_of_pep425_tags)` for the active target platform."""
+    if sys.platform == "win32":
+        gil_disabled = hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled()
+        abi_tag = "abi3t" if gil_disabled else "abi3"
+        return abi_tag, (f"cp315-{abi_tag}-{plat_tag}",)
+    return "abi3.abi3t", (f"cp315-abi3-{plat_tag}", f"cp315-abi3t-{plat_tag}")
+
+
 def format_wheel_info_text(plat_tag: str) -> str:
+    _, tags = _wheel_abi_tags(plat_tag)
     return "\n".join(
         [
             "Wheel-Version: 1.0",
             f"Generator: noxpy {__version__}",
             "Root-Is-Purelib: false",
-            f"Tag: cp315-abi3-{plat_tag}",
-            f"Tag: cp315-abi3t-{plat_tag}",
+            *[f"Tag: {t}" for t in tags],
             "",
         ]
     )
@@ -278,10 +287,11 @@ def write_deterministic_wheel(
     plat_tag: str,
     summary: str | None = None,
 ) -> Path:
-    """Write a PEP 427 dual-tag (`cp315-abi3.abi3t`) wheel with deterministic hashes & timestamps."""
+    """Write a PEP 427 (`cp315-abi3.abi3t` on Unix; `cp315-abi3`/`abi3t` on Windows) wheel with deterministic hashes & timestamps."""
     norm_dist = normalize_dist_name(cfg.distribution_name)
     dist_info = f"{norm_dist}-{cfg.version}.dist-info"
-    wheel_name = f"{norm_dist}-{cfg.version}-cp315-abi3.abi3t-{plat_tag}.whl"
+    abi_part, _ = _wheel_abi_tags(plat_tag)
+    wheel_name = f"{norm_dist}-{cfg.version}-cp315-{abi_part}-{plat_tag}.whl"
     out_dir.mkdir(parents=True, exist_ok=True)
     wheel_path = out_dir / wheel_name
 
@@ -317,16 +327,46 @@ def write_deterministic_wheel(
     return wheel_path
 
 
+def _export_cli_flags(cfg: NoxPyProjectConfig) -> list[str]:
+    flags: list[str] = []
+    if cfg.export_select:
+        flags.extend(["--export-select", ",".join(cfg.export_select)])
+    else:
+        if cfg.export_mode == "public":
+            flags.append("--export-public")
+        if cfg.export_modules:
+            flags.extend(["--export-modules", ",".join(cfg.export_modules)])
+    for spec in cfg.specialize:
+        flags.extend(["--specialize", spec])
+    if cfg.strict_export:
+        flags.append("--strict-export")
+    return flags
+
+
 def inspect_module_ir(
     project_dir: Path,
     cfg: NoxPyProjectConfig,
     *,
     noxc_path: Path | None = None,
 ) -> ModuleIR:
-    """Invoke `noxc expand --json` on project source and parse validated Binding IR."""
+    """Invoke `noxc expand --json` (or `--public-api --host-abi`) on project source and parse validated Binding IR."""
     if noxc_path is None:
         noxc_path, _, _, _, _, _ = _find_nox_toolchain()
-    cmd = [str(noxc_path), "expand", "--json", "--module", cfg.leaf_name, str(cfg.source_path)]
+    exp_flags = _export_cli_flags(cfg)
+    if cfg.export_mode == "public" or cfg.export_modules or cfg.export_select or cfg.specialize:
+        cmd = [
+            str(noxc_path),
+            "expand",
+            "--public-api",
+            "--host-abi",
+            "--json",
+            "--module-name",
+            cfg.leaf_name,
+            *exp_flags,
+            str(cfg.source_path),
+        ]
+    else:
+        cmd = [str(noxc_path), "expand", "--json", "--module", cfg.leaf_name, str(cfg.source_path)]
     res = subprocess.run(cmd, cwd=project_dir, capture_output=True, text=True)
     if res.returncode != 0:
         raise NoxPyError(
@@ -465,6 +505,7 @@ def _compile_and_audit_extension(
                 "--host-abi",
                 "--module-name",
                 cfg.leaf_name,
+                *_export_cli_flags(cfg),
                 "--emit-obj",
                 "-o",
                 str(nox_obj),
@@ -535,6 +576,7 @@ def _compile_and_audit_extension(
                     hint=f"Ensure CPython 3.15+ Windows install includes libs/{lib_name}.",
                 )
             has_lld = bool(shutil.which("lld-link") or Path(cc).with_name("lld-link.exe").is_file())
+            drop_lib = "python3.lib" if gil_disabled else "python3t.lib"
             link_cmd = [
                 cc,
                 *(["-fuse-ld=lld"] if has_lld else []),
@@ -547,10 +589,11 @@ def _compile_and_audit_extension(
                 str(noxrt_p),
                 str(py3_lib),
                 f"-Wl,/EXPORT:PyModExport_{cfg.leaf_name}",
-                "-Wl,/NODEFAULTLIB:python3t.lib",
+                f"-Wl,/NODEFAULTLIB:{drop_lib}",
                 "-Wl,/NODEFAULTLIB:python315.lib",
                 "-Wl,/NODEFAULTLIB:python315t.lib",
                 "-lws2_32",
+                "-lcrypt32",
                 "-lbcrypt",
                 "-ladvapi32",
                 "-luser32",
@@ -672,12 +715,13 @@ def build_project_wheel(
         wheel_files[f"{norm_dist}-{cfg.version}.dist-info/licenses/LICENSE"] = (lic.read_bytes(), 0o644)
 
     plat_tag = compute_platform_tag()
+    _, wheel_tags = _wheel_abi_tags(plat_tag)
     wheel_path = write_deterministic_wheel(Path(out_dir).resolve(), cfg, wheel_files, plat_tag=plat_tag, summary=summary)
 
     return BuildResult(
         wheel_path=wheel_path,
         wheel_sha256=_sha256_file(wheel_path),
-        tags=(f"cp315-abi3-{plat_tag}", f"cp315-abi3t-{plat_tag}"),
+        tags=wheel_tags,
         module_name=cfg.module_name,
         audit=audit,
         noxc_version=noxc_ver,
@@ -741,12 +785,13 @@ def build_project_editable_wheel(
         pth_name: ((str(base_dir) + "\n").encode("utf-8"), 0o644),
     }
     plat_tag = compute_platform_tag()
+    _, wheel_tags = _wheel_abi_tags(plat_tag)
     wheel_path = write_deterministic_wheel(Path(out_dir).resolve(), cfg, wheel_files, plat_tag=plat_tag, summary=summary)
 
     return BuildResult(
         wheel_path=wheel_path,
         wheel_sha256=_sha256_file(wheel_path),
-        tags=(f"cp315-abi3-{plat_tag}", f"cp315-abi3t-{plat_tag}"),
+        tags=wheel_tags,
         module_name=cfg.module_name,
         audit=audit,
         noxc_version=noxc_ver,

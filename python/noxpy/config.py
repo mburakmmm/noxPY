@@ -23,6 +23,10 @@ ALLOWED_TOOL_KEYS = frozenset(
         "generate-stubs",
         "python-source",
         "export",
+        "export-modules",
+        "export-select",
+        "specialize",
+        "strict-export",
     }
 )
 
@@ -43,6 +47,11 @@ class NoxPyProjectConfig:
     free_threaded: bool
     generate_stubs: bool
     python_source_dir: Path | None = None
+    export_mode: str = "explicit"
+    export_modules: tuple[str, ...] = ()
+    export_select: tuple[str, ...] = ()
+    specialize: tuple[str, ...] = ()
+    strict_export: bool = False
 
 
 def _parse_requires_python_floor(spec: str, loc: DiagnosticLocation) -> tuple[int, int]:
@@ -210,6 +219,40 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             location=loc,
         )
 
+    def _parse_str_list(key: str) -> tuple[str, ...]:
+        raw_val = noxpy_tbl.get(key)
+        if raw_val is None:
+            return ()
+        if not isinstance(raw_val, list) or not all(isinstance(x, str) and x.strip() for x in raw_val):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"[tool.noxpy].{key} must be a list of non-empty strings",
+                location=loc,
+            )
+        return tuple(x.strip() for x in raw_val)
+
+    export_modules = _parse_str_list("export-modules")
+    for em in export_modules:
+        if any(not IDENT_RE.match(p) for p in em.split(".")):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"Invalid module name in [tool.noxpy].export-modules: {em!r}",
+                location=loc,
+            )
+    export_select = _parse_str_list("export-select")
+    specialize = _parse_str_list("specialize")
+    for sp in specialize:
+        if "[" not in sp or "]" not in sp or "=" not in sp:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"Invalid [tool.noxpy].specialize entry {sp!r}; expected 'Generic[T]=ConcreteName'",
+                location=loc,
+            )
+
+    strict_export = noxpy_tbl.get("strict-export", False)
+    if not isinstance(strict_export, bool):
+        raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy].strict-export must be a boolean", location=loc)
+
     py_src_raw = noxpy_tbl.get("python-source")
     py_src_dir = (
         _resolve_safe_relpath(project_root, py_src_raw, "python-source", loc)
@@ -232,4 +275,9 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
         free_threaded=free_threaded,
         generate_stubs=generate_stubs,
         python_source_dir=py_src_dir,
+        export_mode=export_mode,
+        export_modules=export_modules,
+        export_select=export_select,
+        specialize=specialize,
+        strict_export=strict_export,
     )

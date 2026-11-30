@@ -17,8 +17,9 @@ Run all checks locally before opening a PR:
 ```sh
 python3.15 -m unittest discover -s tests/unit -v
 python3.15 -m unittest discover -s tests/codegen -v
-bash experiments/phase0_poc/build_and_test.sh
-bash tests/reproducers/run_all.sh
+noxc test tests/nox
+./tests/reproducers/ur016_universal_package_bindings.sh
+NOXPY_REQUIRE_NATIVE=1 python3.15 -m unittest discover -s tests/packaging -v
 python3 scripts/hooks/verify_rtk_enforcement.py
 ```
 

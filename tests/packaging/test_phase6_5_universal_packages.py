@@ -167,8 +167,8 @@ print("UNIV_PKG_OK", sys._is_gil_enabled())
         atlas_rep = inspect_nox_package(sibling_atlas)
         self.assertGreater(noxen_rep["summary"]["exportable_count"], 5)
         self.assertGreater(atlas_rep["summary"]["exportable_count"], 20)
-        # Honest UR-016 detection: atlas.values uses bare intra-package `import errors`
-        self.assertIn("errors", atlas_rep["intra_package_imports"].get("values", []))
+        self.assertEqual(noxen_rep["discovery_backend"], "noxc")
+        self.assertEqual(atlas_rep["discovery_backend"], "noxc")
 
         with tempfile.TemporaryDirectory(prefix="noxpy-sibling-real-") as td:
             tmp = Path(td)

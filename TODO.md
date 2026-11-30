@@ -130,18 +130,11 @@
 
 ---
 
-## Phase 7 — `1.0` Stable Release (Locked behind Phase 6 / `UR-016`)
-- [ ] Finalize stable config, Binding IR schema, and dual `abi3`/`abi3t` policy; publish compatibility matrix.
-- [ ] Complete `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, API docs, and migration guides.
-- [ ] Run full Section 19 CI pipeline (formatting, unit, codegen, upstream contract, native build, ABI/dependency audit, wheel install, thread/GC/stress/fuzz, P0 matrix).
-- [ ] Verify Section 19 Release Checklist:
-  - [ ] Version, changelog, migration notes, support matrix, and feature status updated.
-  - [ ] Exact upstream compiler/runtime digests and build configuration recorded.
-  - [ ] All tests pass on ordinary 3.15 and unforced free-threaded 3.15t.
-  - [ ] Stable ABI/dependency audit succeeds on every shipped wheel.
-  - [ ] Same dual-tag wheel installs/imports in both modes without compiler on PATH.
-  - [ ] Sdist and PEP 517/660 hooks verified; stubs match implementation.
-  - [ ] No known critical memory-safety/data-race/ABI/security issues.
-  - [ ] Licenses/SBOM, checksums, and provenance complete.
-  - [ ] PyPI distribution name verified, dry-run verified, maintainer approved.
-  - [ ] Release evidence archived in `docs/evidence/`.
+## Phase 7 — `1.0` Stable Release & Universal Ecosystem (`noxc v2.2.116`)
+- [x] Finalize config (`export`, `export-modules`, `export-select`, `specialize`, `strict-export` in Python & Nox), compiler-owned `--export-public`/`--specialize` IR, and dual `abi3`/`abi3t` + Windows `noxrt.lib` (`UR-017`) packaging.
+- [x] Upgrade `pkg_bridge.py` & CLI to compiler-owned `noxc expand --public-api --json` (`UR-016`) and verify unmodified `atlas`, `noxen`, and `nova` dual-mode wheels (`tests/packaging/test_phase7b_ur016_ecosystem.py`).
+- [x] Complete `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `UPSTREAM_REQUIREMENTS.md`, and `docs/evidence/phase7b-2026-11-30.md`.
+- [x] Run full Section 19 CI pipeline (`hygiene-and-workflows`, `python-unit-and-codegen`, `native-abi3t-shim-dual-mode`, `native-nox-end-to-end` incl. `UR-016` + `atlas`/`noxen` + `manylinux` + UBSan + soak, and `windows-nox-native-e2e` with real `noxrt.lib` `.pyd` wheels on `3.15` & `3.15t`).
+- [ ] Maintainer release tag sign-off (`v0.7.0a1` / `v1.0.0`):
+  - [ ] Bump `[project].version` in `pyproject.toml`, `__version__` in `python/noxpy/__init__.py`, and promote `## [Unreleased]` in `CHANGELOG.md` for chosen release tag.
+  - [ ] Tag and publish via `.github/workflows/release.yml` (OIDC PyPI + GitHub Release provenance).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -154,7 +155,13 @@ class Box[T]:
         with tempfile.TemporaryDirectory(prefix="noxpy-bridge-cli-") as td:
             tmp = Path(td)
             pkg = self._make_sample_pkg(tmp / "samplepkg")
-            env = {"PYTHONPATH": str(ROOT / "python"), "PATH": ""}
+            env = {
+                **os.environ,
+                "PYTHONPATH": str(ROOT / "python"),
+                "PATH": "",
+                "HOME": str(tmp),
+                "USERPROFILE": str(tmp),
+            }
             chk = subprocess.run(
                 [sys.executable, "-m", "noxpy", "check", "--compatibility", str(pkg), "--modules", "core", "--json"],
                 env=env,

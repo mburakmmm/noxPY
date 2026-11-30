@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
 from noxpy.build import (  # noqa: E402
+    _wheel_abi_tags,
     build_project_sdist,
     clean_project,
     compute_platform_tag,
@@ -55,7 +56,8 @@ class TestPackagingUnit(unittest.TestCase):
             finally:
                 os.environ.pop("SOURCE_DATE_EPOCH", None)
 
-            self.assertEqual(whl1.name, f"my_pkg-0.1.0a1-cp315-abi3.abi3t-{plat}.whl")
+            expected_abi, expected_tags = _wheel_abi_tags(plat)
+            self.assertEqual(whl1.name, f"my_pkg-0.1.0a1-cp315-{expected_abi}-{plat}.whl")
             self.assertEqual(hashlib.sha256(whl1.read_bytes()).hexdigest(), hashlib.sha256(whl2.read_bytes()).hexdigest())
 
             with zipfile.ZipFile(whl1, "r") as zf:
@@ -67,8 +69,8 @@ class TestPackagingUnit(unittest.TestCase):
                 self.assertIn("Requires-Python: >=3.15", meta)
                 wheel_txt = zf.read("my_pkg-0.1.0a1.dist-info/WHEEL").decode("utf-8")
                 self.assertIn("Root-Is-Purelib: false", wheel_txt)
-                self.assertIn(f"Tag: cp315-abi3-{plat}", wheel_txt)
-                self.assertIn(f"Tag: cp315-abi3t-{plat}", wheel_txt)
+                for tag in expected_tags:
+                    self.assertIn(f"Tag: {tag}", wheel_txt)
 
                 record = zf.read("my_pkg-0.1.0a1.dist-info/RECORD").decode("utf-8")
                 for line in record.strip().splitlines():

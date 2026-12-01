@@ -284,11 +284,11 @@ jobs:
             -o /work/hello.abi3t.so /work/hello_adapter.o /work/noxpy_shim.o /work/hello_nox.o /nox/lib/noxrt.o -lm -lpthread
           NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 "$PY315" -c '
           from pathlib import Path
-          from noxpy.audit import audit_extension
+          from noxpy.audit import audit_extension_binary
           from noxpy.build import write_deterministic_wheel
           from noxpy.config import load_pyproject
           cfg = load_pyproject(Path("/work/hello/pyproject.toml"))
-          audit_extension(Path("/work/hello.abi3t.so"), "PyModExport_hello")
+          audit_extension_binary(Path("/work/hello.abi3t.so"), "PyModExport_hello")
           write_deterministic_wheel(
               Path("/work/dist_ml"),
               cfg,

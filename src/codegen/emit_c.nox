@@ -185,24 +185,58 @@ def _emit_c_function_adapter(fn: ExportedFunctionIR) -> list[str]:
         lines.append("        return NULL;")
         lines.append("    }")
     else:
-        lines.append("    static const NoxPyParamSpec params[] = {")
+        has_kw_only: bool = False
         i = 0
         while i < argc:
-            ps: ParamIR = fn.params[i]
-            hd_u: str = "1u" if ps.has_default else "0u"
-            lines.append("        { " + c_escape(ps.name) + ", " + _param_kind_macro(ps.kind) + ", " + hd_u + " },")
+            if fn.params[i].kind == "keyword_only":
+                has_kw_only = True
+                break
             i += 1
-        lines.append("    };")
-        lines.append("    PyObject *bound[" + str(argc) + "] = { NULL };")
-        lines.append(
-            "    if (noxpy_bind_fastcall_kwargs("
-            + c_escape(fn.name)
-            + ", params, "
-            + str(argc)
-            + ", args, nargs, kwnames, bound) < 0) {"
-        )
-        lines.append("        return NULL;")
-        lines.append("    }")
+        if not has_kw_only:
+            lines.append("    PyObject *bound[" + str(argc) + "] = { NULL };")
+            lines.append("    if (kwnames == NULL && nargs == " + str(argc) + ") {")
+            i = 0
+            while i < argc:
+                lines.append("        bound[" + str(i) + "] = args[" + str(i) + "];")
+                i += 1
+            lines.append("    } else {")
+            lines.append("        static const NoxPyParamSpec params[] = {")
+            i = 0
+            while i < argc:
+                ps: ParamIR = fn.params[i]
+                hd_u: str = "1u" if ps.has_default else "0u"
+                lines.append("            { " + c_escape(ps.name) + ", " + _param_kind_macro(ps.kind) + ", " + hd_u + " },")
+                i += 1
+            lines.append("        };")
+            lines.append(
+                "        if (noxpy_bind_fastcall_kwargs("
+                + c_escape(fn.name)
+                + ", params, "
+                + str(argc)
+                + ", args, nargs, kwnames, bound) < 0) {"
+            )
+            lines.append("            return NULL;")
+            lines.append("        }")
+            lines.append("    }")
+        else:
+            lines.append("    static const NoxPyParamSpec params[] = {")
+            i = 0
+            while i < argc:
+                ps2: ParamIR = fn.params[i]
+                hd_u2: str = "1u" if ps2.has_default else "0u"
+                lines.append("        { " + c_escape(ps2.name) + ", " + _param_kind_macro(ps2.kind) + ", " + hd_u2 + " },")
+                i += 1
+            lines.append("    };")
+            lines.append("    PyObject *bound[" + str(argc) + "] = { NULL };")
+            lines.append(
+                "    if (noxpy_bind_fastcall_kwargs("
+                + c_escape(fn.name)
+                + ", params, "
+                + str(argc)
+                + ", args, nargs, kwnames, bound) < 0) {"
+            )
+            lines.append("        return NULL;")
+            lines.append("    }")
 
     value_indices: list[int] = []
     i = 0

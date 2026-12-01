@@ -71,6 +71,16 @@ C_KEYWORDS = frozenset(
     }
 )
 
+PYTHON_KEYWORDS = frozenset(
+    {
+        "False", "None", "True", "and", "as", "assert", "async", "await",
+        "break", "class", "continue", "def", "del", "elif", "else", "except",
+        "finally", "for", "from", "global", "if", "import", "in", "is",
+        "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+        "while", "with", "yield",
+    }
+)
+
 
 @dataclass(frozen=True)
 class SourceSpan:
@@ -320,8 +330,8 @@ def _validate_ident(name: object, what: str, loc: DiagnosticLocation) -> str:
         raise NoxPyError("NPY-E-TYPE", f"Invalid {what} identifier: {name!r}", location=loc)
     if name in RESERVED_EXPORT_NAMES or name.startswith("PyModExport_") or name.startswith("PyInit_"):
         raise NoxPyError("NPY-E-TYPE", f"Reserved {what} name rejected: {name!r}", location=loc)
-    if name in C_KEYWORDS:
-        raise NoxPyError("NPY-E-TYPE", f"C reserved keyword cannot be exported as {what}: {name!r}", location=loc)
+    if name in PYTHON_KEYWORDS:
+        raise NoxPyError("NPY-E-TYPE", f"Python reserved keyword cannot be exported as {what}: {name!r}", location=loc)
     return name
 
 

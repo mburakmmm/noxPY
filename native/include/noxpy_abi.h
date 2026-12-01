@@ -72,6 +72,21 @@ extern "C" {
 #endif
 
 #define NOXPY_CTX_POOL_CAP 64
+#define NOXPY_CTX_SHARDS 16
+#define NOXPY_CTX_SHARD_CAP 4
+
+#if defined(_MSC_VER)
+#  define NOXPY_THREAD_LOCAL __declspec(thread)
+#else
+#  define NOXPY_THREAD_LOCAL _Thread_local
+#endif
+
+typedef struct NoxPyCtxShard {
+    atomic_flag lock;
+    size_t count;
+    NoxHostContext *slots[NOXPY_CTX_SHARD_CAP];
+    uint64_t _cache_pad[2];
+} NoxPyCtxShard;
 
 typedef enum NoxPyModuleLifecycle {
     NOXPY_MOD_NEW = 0,
@@ -164,9 +179,7 @@ typedef struct NoxPyModuleState {
     _Atomic uint64_t current_in_flight;
     _Atomic uint64_t peak_in_flight;
     const NoxPyHostOps *host_ops;
-    atomic_flag pool_lock;
-    size_t pool_count;
-    NoxHostContext *pool[NOXPY_CTX_POOL_CAP];
+    NoxPyCtxShard pool_shards[NOXPY_CTX_SHARDS];
     NoxPyExtRefTable *ext_refs;
     PyObject *async_op_type;
     PyObject *buf_types[4];

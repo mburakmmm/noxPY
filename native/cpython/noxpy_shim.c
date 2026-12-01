@@ -39,6 +39,18 @@ static void pool_lock_release(atomic_flag *flag) {
     atomic_flag_clear_explicit(flag, memory_order_release);
 }
 
+static _Atomic uint32_t g_noxpy_next_shard = 1u;
+static NOXPY_THREAD_LOCAL uint32_t g_noxpy_thread_shard = 0u;
+
+static inline uint32_t noxpy_thread_shard_idx(void) {
+    uint32_t s = g_noxpy_thread_shard;
+    if (!s) {
+        s = (atomic_fetch_add_explicit(&g_noxpy_next_shard, 1u, memory_order_relaxed) % NOXPY_CTX_SHARDS) + 1u;
+        g_noxpy_thread_shard = s;
+    }
+    return s - 1u;
+}
+
 typedef struct NoxPyExtRefSlot {
     PyObject *obj;
     char *err_msg;
@@ -704,10 +716,12 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
     atomic_store_explicit(&st->current_in_flight, 0, memory_order_relaxed);
     atomic_store_explicit(&st->peak_in_flight, 0, memory_order_relaxed);
     st->host_ops = ops;
-    atomic_flag_clear_explicit(&st->pool_lock, memory_order_relaxed);
-    st->pool_count = 0;
-    for (size_t i = 0; i < NOXPY_CTX_POOL_CAP; i++) {
-        st->pool[i] = NULL;
+    for (size_t s = 0; s < NOXPY_CTX_SHARDS; s++) {
+        atomic_flag_clear_explicit(&st->pool_shards[s].lock, memory_order_relaxed);
+        st->pool_shards[s].count = 0;
+        for (size_t i = 0; i < NOXPY_CTX_SHARD_CAP; i++) {
+            st->pool_shards[s].slots[i] = NULL;
+        }
     }
     st->async_op_type = NULL;
     for (size_t i = 0; i < 4; i++) {
@@ -751,8 +765,9 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
         atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
         return -1;
     }
-    st->pool[0] = warm;
-    st->pool_count = 1;
+    uint32_t home = noxpy_thread_shard_idx();
+    st->pool_shards[home].slots[0] = warm;
+    st->pool_shards[home].count = 1;
 
     atomic_store_explicit(&st->lifecycle, NOXPY_MOD_READY, memory_order_release);
     return 0;
@@ -808,7 +823,7 @@ int noxpy_module_lease_acquire(NoxPyModuleState *st) {
         PyErr_SetString(PyExc_SystemError, "noxpy: NULL module state");
         return -1;
     }
-    if (noxpy_current_interp_id() != st->owner_interp_id) {
+    if (PyInterpreterState_Get() != st->owner_interp) {
         PyErr_SetString(PyExc_RuntimeError, "noxpy: cross-interpreter module access is forbidden");
         return -1;
     }
@@ -844,13 +859,32 @@ int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
     *out_ctx = NULL;
 
     NoxHostContext *ctx = NULL;
-    pool_lock_acquire(&st->pool_lock);
-    if (st->pool_count > 0) {
-        st->pool_count--;
-        ctx = st->pool[st->pool_count];
-        st->pool[st->pool_count] = NULL;
+    uint32_t home = noxpy_thread_shard_idx();
+    NoxPyCtxShard *hs = &st->pool_shards[home];
+    pool_lock_acquire(&hs->lock);
+    if (hs->count > 0) {
+        hs->count--;
+        ctx = hs->slots[hs->count];
+        hs->slots[hs->count] = NULL;
     }
-    pool_lock_release(&st->pool_lock);
+    pool_lock_release(&hs->lock);
+
+    if (!ctx) {
+        for (uint32_t off = 1; off < NOXPY_CTX_SHARDS; off++) {
+            NoxPyCtxShard *sh = &st->pool_shards[(home + off) % NOXPY_CTX_SHARDS];
+            if (!atomic_flag_test_and_set_explicit(&sh->lock, memory_order_acquire)) {
+                if (sh->count > 0) {
+                    sh->count--;
+                    ctx = sh->slots[sh->count];
+                    sh->slots[sh->count] = NULL;
+                }
+                pool_lock_release(&sh->lock);
+                if (ctx) {
+                    break;
+                }
+            }
+        }
+    }
 
     if (ctx) {
         *out_ctx = ctx;
@@ -865,13 +899,32 @@ void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
     }
     int cached = 0;
     if (atomic_load_explicit(&st->lifecycle, memory_order_acquire) == NOXPY_MOD_READY) {
-        pool_lock_acquire(&st->pool_lock);
-        if (st->pool_count < NOXPY_CTX_POOL_CAP) {
-            st->pool[st->pool_count] = ctx;
-            st->pool_count++;
+        uint32_t home = noxpy_thread_shard_idx();
+        NoxPyCtxShard *hs = &st->pool_shards[home];
+        pool_lock_acquire(&hs->lock);
+        if (hs->count < NOXPY_CTX_SHARD_CAP) {
+            hs->slots[hs->count] = ctx;
+            hs->count++;
             cached = 1;
         }
-        pool_lock_release(&st->pool_lock);
+        pool_lock_release(&hs->lock);
+
+        if (!cached) {
+            for (uint32_t off = 1; off < NOXPY_CTX_SHARDS; off++) {
+                NoxPyCtxShard *sh = &st->pool_shards[(home + off) % NOXPY_CTX_SHARDS];
+                if (!atomic_flag_test_and_set_explicit(&sh->lock, memory_order_acquire)) {
+                    if (sh->count < NOXPY_CTX_SHARD_CAP) {
+                        sh->slots[sh->count] = ctx;
+                        sh->count++;
+                        cached = 1;
+                    }
+                    pool_lock_release(&sh->lock);
+                    if (cached) {
+                        break;
+                    }
+                }
+            }
+        }
     }
     if (!cached) {
         destroy_host_context(st->host_ops, ctx);
@@ -960,14 +1013,18 @@ void noxpy_module_state_close(NoxPyModuleState *st) {
 
     NoxHostContext *local_ctxs[NOXPY_CTX_POOL_CAP];
     size_t local_count = 0;
-    pool_lock_acquire(&st->pool_lock);
-    local_count = st->pool_count;
-    for (size_t i = 0; i < local_count; i++) {
-        local_ctxs[i] = st->pool[i];
-        st->pool[i] = NULL;
+    for (size_t s = 0; s < NOXPY_CTX_SHARDS; s++) {
+        NoxPyCtxShard *sh = &st->pool_shards[s];
+        pool_lock_acquire(&sh->lock);
+        for (size_t i = 0; i < sh->count; i++) {
+            if (local_count < NOXPY_CTX_POOL_CAP) {
+                local_ctxs[local_count++] = sh->slots[i];
+            }
+            sh->slots[i] = NULL;
+        }
+        sh->count = 0;
+        pool_lock_release(&sh->lock);
     }
-    st->pool_count = 0;
-    pool_lock_release(&st->pool_lock);
 
     for (size_t i = 0; i < local_count; i++) {
         destroy_host_context(st->host_ops, local_ctxs[i]);

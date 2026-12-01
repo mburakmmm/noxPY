@@ -1,0 +1,89 @@
+import nox.strings
+import noxen.errors
+import noxen.validators
+
+
+@export("instance_locked")
+class FieldError:
+    _inner: noxen.errors.FieldError
+
+    def __init__(self, path: str, code: str, message: str, expected: str, actual: str) -> None:
+        self._inner = noxen.errors.FieldError(path, code, message, expected, actual)
+
+    def to_json(self) -> str:
+        return self._inner.to_json()
+
+    def __str__(self) -> str:
+        return self._inner.__str__()
+
+
+@export
+def is_valid_email(s: str) -> bool:
+    return noxen.validators.is_valid_email(s)
+
+
+@export
+def is_valid_url(s: str) -> bool:
+    return noxen.validators.is_valid_url(s)
+
+
+@export
+def is_valid_date(s: str) -> bool:
+    return noxen.validators.is_valid_date(s)
+
+
+@export
+def is_valid_time(s: str) -> bool:
+    return noxen.validators.is_valid_time(s)
+
+
+@export
+def is_valid_datetime(s: str) -> bool:
+    return noxen.validators.is_valid_datetime(s)
+
+
+@export
+def is_valid_uuid(s: str) -> bool:
+    return noxen.validators.is_valid_uuid(s)
+
+
+@export
+def is_valid_uuid7(s: str) -> bool:
+    return noxen.validators.is_valid_uuid7(s)
+
+
+@export
+def is_valid_ipv4(s: str) -> bool:
+    return noxen.validators.is_valid_ipv4(s)
+
+
+@export
+def is_valid_timezone(s: str) -> bool:
+    return noxen.validators.is_valid_timezone(s)
+
+
+@export
+def validate_emails_packed(payload: str) -> int:
+    ok: int = 0
+    for item in nox.strings.split(payload, "\n"):
+        if noxen.validators.is_valid_email(item):
+            ok += 1
+    return ok
+
+
+@export
+def validate_uuids_packed(payload: str) -> int:
+    ok: int = 0
+    for item in nox.strings.split(payload, "\n"):
+        if noxen.validators.is_valid_uuid(item):
+            ok += 1
+    return ok
+
+
+@export
+def validate_ipv4s_packed(payload: str) -> int:
+    ok: int = 0
+    for item in nox.strings.split(payload, "\n"):
+        if noxen.validators.is_valid_ipv4(item):
+            ok += 1
+    return ok

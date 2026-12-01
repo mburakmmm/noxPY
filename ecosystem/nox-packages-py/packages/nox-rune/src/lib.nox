@@ -1,0 +1,87 @@
+import rune.core
+
+
+@export("instance_locked")
+class Style:
+    _inner: rune.core.Style
+
+    def __init__(
+        self,
+        fg: str = "",
+        bg: str = "",
+        bold: bool = False,
+        dim: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        reverse: bool = False,
+    ) -> None:
+        self._inner = rune.core.Style(fg, bg, bold, dim, italic, underline, reverse)
+
+    def is_plain(self) -> bool:
+        return self._inner.is_plain()
+
+    def to_ansi(self) -> str:
+        return self._inner.to_ansi()
+
+    def apply(self, text: str) -> str:
+        return self._inner.apply(text)
+
+
+@export
+def esc_code() -> str:
+    return rune.core.esc_code()
+
+
+@export
+def reset_code() -> str:
+    return rune.core.reset_code()
+
+
+@export
+def clamp_byte(val: int) -> int:
+    return rune.core.clamp_byte(val)
+
+
+@export
+def color_256(n: int) -> str:
+    return rune.core.color_256(n)
+
+
+@export
+def bg_256(n: int) -> str:
+    return rune.core.bg_256(n)
+
+
+@export
+def color_rgb(r: int, g: int, b: int) -> str:
+    return rune.core.color_rgb(r, g, b)
+
+
+@export
+def bg_rgb(r: int, g: int, b: int) -> str:
+    return rune.core.bg_rgb(r, g, b)
+
+
+@export
+def hex_to_rgb(hex_str: str) -> str:
+    return rune.core.hex_to_rgb(hex_str)
+
+
+@export
+def hex_to_bg_rgb(hex_str: str) -> str:
+    return rune.core.hex_to_bg_rgb(hex_str)
+
+
+@export
+def strip_ansi(s: str) -> str:
+    return rune.core.strip_ansi(s)
+
+
+@export
+def sanitize_ansi(s: str) -> str:
+    return rune.core.sanitize_ansi(s)
+
+
+@export
+def char_width(c: str) -> int:
+    return rune.core.char_width(c)

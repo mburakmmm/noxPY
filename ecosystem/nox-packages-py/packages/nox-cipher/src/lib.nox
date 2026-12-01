@@ -1,0 +1,41 @@
+import cipher.encoding
+
+
+@export
+def validate_base64url_syntax(s: str) -> None:
+    cipher.encoding.validate_base64url_syntax(s)
+
+
+@export
+def encode_base64url(raw: str) -> str:
+    return cipher.encoding.encode_base64url(raw)
+
+
+@export
+def decode_base64url(encoded: str) -> str:
+    return cipher.encoding.decode_base64url(encoded)
+
+
+@export
+def is_valid_hex(hex_str: str) -> bool:
+    return cipher.encoding.is_valid_hex(hex_str)
+
+
+@export
+def hex_to_bytes(hex_str: str) -> str:
+    return cipher.encoding.hex_to_bytes(hex_str)
+
+
+@export
+def bytes_to_hex(raw: str) -> str:
+    return cipher.encoding.bytes_to_hex(raw)
+
+
+@export
+def decode_base64url_hex(encoded: str) -> str:
+    return cipher.encoding.decode_base64url_hex(encoded)
+
+
+@export
+def encode_base64url_from_hex(hex_str: str) -> str:
+    return cipher.encoding.encode_base64url_from_hex(hex_str)

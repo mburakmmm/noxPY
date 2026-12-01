@@ -1,0 +1,49 @@
+import nova.codec
+import nova.headers
+import nova.httpdate
+
+
+@export("instance_locked")
+class Headers:
+    _inner: nova.headers.Headers
+
+    def __init__(self) -> None:
+        self._inner = nova.headers.Headers()
+
+    def set(self, name: str, value: str) -> None:
+        self._inner.set(name, value)
+
+    def set_multi(self, name: str, values: list[str]) -> None:
+        self._inner.set_multi(name, values)
+
+    def get_all(self, name: str) -> list[str]:
+        return self._inner.get_all(name)
+
+    def get(self, name: str, default: str = "") -> str:
+        return self._inner.get(name, default)
+
+    def get_opt(self, name: str) -> str | None:
+        return self._inner.get_opt(name)
+
+    def has(self, name: str) -> bool:
+        return self._inner.has(name)
+
+
+@export
+def validate_header_entry(name: str, value: str) -> None:
+    nova.headers.validate_header_entry(name, value)
+
+
+@export
+def parse_http_date(s_in: str) -> int:
+    return nova.httpdate.parse_http_date(s_in)
+
+
+@export
+def days_from_civil(year: int, month: int, day: int) -> int:
+    return nova.httpdate.days_from_civil(year, month, day)
+
+
+@export
+def normalize_encoding(name: str) -> str:
+    return nova.codec.normalize_encoding(name)

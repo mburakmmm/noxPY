@@ -564,6 +564,40 @@ def _emit_value_arg_setup(
             lines.append(f"{indent}}}")
 
 
+def _emit_fastcall_arg_bind(lines: list[str], py_name: str, params: tuple[ParamIR, ...]) -> None:
+    argc = len(params)
+    has_kw_only = any(p.kind == "keyword_only" for p in params)
+    if not has_kw_only:
+        lines.append(f"    PyObject *bound[{argc}] = {{ NULL }};")
+        lines.append(f"    if (kwnames == NULL && nargs == {argc}) {{")
+        for idx in range(argc):
+            lines.append(f"        bound[{idx}] = args[{idx}];")
+        lines.append("    } else {")
+        lines.append("        static const NoxPyParamSpec params[] = {")
+        for p in params:
+            hd_u = "1u" if p.has_default else "0u"
+            lines.append(f"            {{ {_c_escape(p.name)}, {_PARAM_KIND_MACRO[p.kind]}, {hd_u} }},")
+        lines.append("        };")
+        lines.append(
+            f"        if (noxpy_bind_fastcall_kwargs({_c_escape(py_name)}, params, {argc}, args, nargs, kwnames, bound) < 0) {{"
+        )
+        lines.append("            return NULL;")
+        lines.append("        }")
+        lines.append("    }")
+    else:
+        lines.append("    static const NoxPyParamSpec params[] = {")
+        for p in params:
+            hd_u = "1u" if p.has_default else "0u"
+            lines.append(f"        {{ {_c_escape(p.name)}, {_PARAM_KIND_MACRO[p.kind]}, {hd_u} }},")
+        lines.append("    };")
+        lines.append(f"    PyObject *bound[{argc}] = {{ NULL }};")
+        lines.append(
+            f"    if (noxpy_bind_fastcall_kwargs({_c_escape(py_name)}, params, {argc}, args, nargs, kwnames, bound) < 0) {{"
+        )
+        lines.append("        return NULL;")
+        lines.append("    }")
+
+
 def _emit_module_or_class_callable(
     *,
     c_func_name: str,
@@ -606,17 +640,7 @@ def _emit_module_or_class_callable(
         lines.append("        return NULL;")
         lines.append("    }")
     else:
-        lines.append("    static const NoxPyParamSpec params[] = {")
-        for p in params:
-            hd_u = "1u" if p.has_default else "0u"
-            lines.append(f"        {{ {_c_escape(p.name)}, {_PARAM_KIND_MACRO[p.kind]}, {hd_u} }},")
-        lines.append("    };")
-        lines.append(f"    PyObject *bound[{argc}] = {{ NULL }};")
-        lines.append(
-            f"    if (noxpy_bind_fastcall_kwargs({_c_escape(py_name)}, params, {argc}, args, nargs, kwnames, bound) < 0) {{"
-        )
-        lines.append("        return NULL;")
-        lines.append("    }")
+        _emit_fastcall_arg_bind(lines, py_name, params)
 
     value_indices: list[int] = []
     extref_indices: list[int] = []
@@ -894,17 +918,7 @@ def _emit_async_callable(
         lines.append("        return NULL;")
         lines.append("    }")
     else:
-        lines.append("    static const NoxPyParamSpec params[] = {")
-        for p in params:
-            hd_u = "1u" if p.has_default else "0u"
-            lines.append(f"        {{ {_c_escape(p.name)}, {_PARAM_KIND_MACRO[p.kind]}, {hd_u} }},")
-        lines.append("    };")
-        lines.append(f"    PyObject *bound[{argc}] = {{ NULL }};")
-        lines.append(
-            f"    if (noxpy_bind_fastcall_kwargs({_c_escape(py_name)}, params, {argc}, args, nargs, kwnames, bound) < 0) {{"
-        )
-        lines.append("        return NULL;")
-        lines.append("    }")
+        _emit_fastcall_arg_bind(lines, py_name, params)
 
     value_indices: list[int] = []
     extref_indices: list[int] = []
@@ -1341,17 +1355,7 @@ def _emit_class_c_wrappers(
                 lines.append("        return NULL;")
                 lines.append("    }")
             else:
-                lines.append("    static const NoxPyParamSpec params[] = {")
-                for p in m.params:
-                    hd_u = "1u" if p.has_default else "0u"
-                    lines.append(f"        {{ {_c_escape(p.name)}, {_PARAM_KIND_MACRO[p.kind]}, {hd_u} }},")
-                lines.append("    };")
-                lines.append(f"    PyObject *bound[{argc}] = {{ NULL }};")
-                lines.append(
-                    f"    if (noxpy_bind_fastcall_kwargs({_c_escape(f'{cname}.{m.name}')}, params, {argc}, args, nargs, kwnames, bound) < 0) {{"
-                )
-                lines.append("        return NULL;")
-                lines.append("    }")
+                _emit_fastcall_arg_bind(lines, f"{cname}.{m.name}", m.params)
 
             m_val_indices: list[int] = []
             m_ext_indices: list[int] = []

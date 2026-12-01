@@ -200,6 +200,48 @@ def is_reserved_export_name(name: str) -> bool:
     return False
 
 
+def is_python_keyword(name: str) -> bool:
+    """Return True if name is a reserved Python keyword (invalid in Python signatures/APIs)."""
+    keywords: dict[str, bool] = {
+        "False": True,
+        "None": True,
+        "True": True,
+        "and": True,
+        "as": True,
+        "assert": True,
+        "async": True,
+        "await": True,
+        "break": True,
+        "class": True,
+        "continue": True,
+        "def": True,
+        "del": True,
+        "elif": True,
+        "else": True,
+        "except": True,
+        "finally": True,
+        "for": True,
+        "from": True,
+        "global": True,
+        "if": True,
+        "import": True,
+        "in": True,
+        "is": True,
+        "lambda": True,
+        "nonlocal": True,
+        "not": True,
+        "or": True,
+        "pass": True,
+        "raise": True,
+        "return": True,
+        "try": True,
+        "while": True,
+        "with": True,
+        "yield": True,
+    }
+    return keywords.get(name, False)
+
+
 def is_c_keyword(name: str) -> bool:
     """Return True if name collides with a C11 reserved keyword."""
     keywords: dict[str, bool] = {
@@ -482,10 +524,10 @@ def _validate_ident(name: str, what: str, file: str, line: int, col: int) -> str
         raise make_error("NPY-E-TYPE", "Invalid " + what + " identifier: '" + name + "'", file, line, col, "")
     if is_reserved_export_name(name):
         raise make_error("NPY-E-TYPE", "Reserved " + what + " name rejected: '" + name + "'", file, line, col, "")
-    if is_c_keyword(name):
+    if is_python_keyword(name):
         raise make_error(
             "NPY-E-TYPE",
-            "C reserved keyword cannot be exported as " + what + ": '" + name + "'",
+            "Python reserved keyword cannot be exported as " + what + ": '" + name + "'",
             file,
             line,
             col,

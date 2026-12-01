@@ -1,0 +1,14 @@
+{
+  "name": "nox_noxen_bridge",
+  "version": "0.12.1",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "noxen",
+      "repo": "https://github.com/mburakmmm/noxen.git",
+      "ref": "92b341226b0dd3f04dd9f49e06cce3dc7c286bd1",
+      "require_signed_commit": false
+    }
+  ]
+}

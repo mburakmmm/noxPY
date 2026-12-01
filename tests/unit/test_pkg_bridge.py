@@ -221,6 +221,94 @@ class Box[T]:
                 rep = inspect_nox_package(pkg, modules=["broken"])
                 self.assertEqual(rep["discovery_backend"], "regex_fallback")
 
+    def test_wrapper_rewrites_qualified_class_params_returns_and_static_factories(self) -> None:
+        from unittest.mock import patch
+        mock_report = {
+            "package": "demo",
+            "version": "0.1.0",
+            "package_root": "/tmp/demo",
+            "git_remote": None,
+            "git_rev": "abc123",
+            "discovery_backend": "noxc",
+            "modules_scanned": ["policy", "syntax", "core.limits"],
+            "subinterpreter_safe": True,
+            "subinterpreter_warnings": [],
+            "intra_package_imports": [],
+            "summary": {"exportable_count": 2, "exportable_class_count": 3},
+            "exportable": [
+                {
+                    "module": "policy",
+                    "name": "forbid_overlap",
+                    "is_async": False,
+                    "params": [],
+                    "return_type": "policy.OverlapPolicy",
+                },
+                {
+                    "module": "syntax",
+                    "name": "highlight_line",
+                    "is_async": False,
+                    "params": [
+                        {"name": "line", "type": "str", "kind": "positional_or_keyword", "default": None},
+                        {"name": "theme", "type": "syntax.SyntaxTheme", "kind": "positional_or_keyword", "default": None},
+                    ],
+                    "return_type": "str",
+                },
+            ],
+            "exportable_classes": [
+                {
+                    "module": "policy",
+                    "name": "OverlapPolicy",
+                    "constructor": {"params": [{"name": "kind", "type": "str", "kind": "positional_or_keyword", "default": None}]},
+                    "methods": [],
+                },
+                {
+                    "module": "syntax",
+                    "name": "SyntaxTheme",
+                    "constructor": {"params": []},
+                    "methods": [],
+                },
+                {
+                    "module": "core.limits",
+                    "name": "ResourceLimits",
+                    "constructor": None,
+                    "methods": [
+                        {
+                            "name": "strict_server",
+                            "method_kind": "staticmethod",
+                            "is_async": False,
+                            "params": [],
+                            "return_type": "ResourceLimits",
+                        }
+                    ],
+                },
+            ],
+            "exportable_exceptions": [],
+            "needs_specialization": [],
+            "unsupported": [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "demo"
+            src.mkdir()
+            (src / "nox.json").write_text('{"name":"demo","version":"0.1.0"}\n', encoding="utf-8")
+            out = tmp / "wrap"
+            with patch("noxpy.pkg_bridge.inspect_nox_package", return_value=mock_report):
+                generate_package_wrapper(src, out, module_name="demo_exp", include_classes=True, fetch=False)
+            lib_txt = (out / "src" / "lib.nox").read_text(encoding="utf-8")
+            self.assertIn("def forbid_overlap() -> OverlapPolicy:", lib_txt)
+            self.assertIn("return _Raw_OverlapPolicy(demo.policy.forbid_overlap())", lib_txt)
+            self.assertIn("def highlight_line(line: str, theme: SyntaxTheme) -> str:", lib_txt)
+            self.assertIn("return demo.syntax.highlight_line(line, theme._inner)", lib_txt)
+            self.assertIn("def strict_server() -> ResourceLimits:", lib_txt)
+            self.assertIn("return _Raw_ResourceLimits(demo.core.limits.ResourceLimits.strict_server())", lib_txt)
+
+    def test_pep440_version_normalization(self) -> None:
+        from noxpy.pkg_bridge import _normalize_pep440_version
+
+        self.assertEqual(_normalize_pep440_version("0.6.0-dev"), "0.6.0.dev0")
+        self.assertEqual(_normalize_pep440_version("0.1.0-alpha2"), "0.1.0a2")
+        self.assertEqual(_normalize_pep440_version("1.2.0"), "1.2.0")
+
 
 if __name__ == "__main__":
     unittest.main()

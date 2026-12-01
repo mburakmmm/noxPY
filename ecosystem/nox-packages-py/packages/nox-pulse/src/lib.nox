@@ -1,0 +1,124 @@
+import pulse.core.attributes
+import pulse.core.clock
+import pulse.core.ids
+import pulse.core.limits
+
+
+@export("instance_locked")
+class TraceId:
+    _inner: pulse.core.ids.TraceId
+
+    def __init__(self, value: str) -> None:
+        self._inner = pulse.core.ids.TraceId(value)
+
+
+class _Raw_TraceId(TraceId):
+    def __init__(self, inner: pulse.core.ids.TraceId) -> None:
+        self._inner = inner
+
+
+@export("instance_locked")
+class SpanId:
+    _inner: pulse.core.ids.SpanId
+
+    def __init__(self, value: str) -> None:
+        self._inner = pulse.core.ids.SpanId(value)
+
+
+class _Raw_SpanId(SpanId):
+    def __init__(self, inner: pulse.core.ids.SpanId) -> None:
+        self._inner = inner
+
+
+@export("instance_locked")
+class TestClock:
+    _inner: pulse.core.clock.TestClock
+
+    def __init__(self, wall_ns: int, monotonic_ns: int) -> None:
+        self._inner = pulse.core.clock.TestClock(wall_ns, monotonic_ns)
+
+    def wall_time_ns(self) -> int:
+        return self._inner.wall_time_ns()
+
+    def monotonic_time_ns(self) -> int:
+        return self._inner.monotonic_time_ns()
+
+    def advance(self, wall_delta_ns: int, monotonic_delta_ns: int) -> None:
+        self._inner.advance(wall_delta_ns, monotonic_delta_ns)
+
+
+@export("instance_locked")
+class SystemClock:
+    _inner: pulse.core.clock.SystemClock
+
+    def __init__(self) -> None:
+        self._inner = pulse.core.clock.SystemClock()
+
+    def wall_time_ns(self) -> int:
+        return self._inner.wall_time_ns()
+
+    def monotonic_time_ns(self) -> int:
+        return self._inner.monotonic_time_ns()
+
+
+@export("instance_locked")
+class AttributeLimits:
+    _inner: pulse.core.limits.AttributeLimits
+
+    def __init__(
+        self,
+        max_attributes: int,
+        max_key_bytes: int,
+        max_string_bytes: int,
+        max_array_elements: int,
+        max_string_array_element_bytes: int,
+        max_total_bytes: int,
+    ) -> None:
+        self._inner = pulse.core.limits.AttributeLimits(
+            max_attributes,
+            max_key_bytes,
+            max_string_bytes,
+            max_array_elements,
+            max_string_array_element_bytes,
+            max_total_bytes,
+        )
+
+
+class _Raw_AttributeLimits(AttributeLimits):
+    def __init__(self, inner: pulse.core.limits.AttributeLimits) -> None:
+        self._inner = inner
+
+
+@export
+def is_lower_hex(value: str, expected_bytes: int) -> bool:
+    return pulse.core.ids.is_lower_hex(value, expected_bytes)
+
+
+@export
+def hex_nibble(byte_value: int) -> int:
+    return pulse.core.ids.hex_nibble(byte_value)
+
+
+@export
+def generate_trace_id() -> TraceId:
+    return _Raw_TraceId(pulse.core.ids.generate_trace_id())
+
+
+@export
+def generate_span_id() -> SpanId:
+    return _Raw_SpanId(pulse.core.ids.generate_span_id())
+
+
+@export
+def is_finite(value: float) -> bool:
+    return pulse.core.attributes.is_finite(value)
+
+
+@export
+def is_sensitive_key(key: str) -> bool:
+    return pulse.core.attributes.is_sensitive_key(key)
+
+
+@export
+def default_attribute_limits() -> AttributeLimits:
+    return _Raw_AttributeLimits(pulse.core.limits.default_attribute_limits())

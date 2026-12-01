@@ -1,0 +1,14 @@
+{
+  "name": "nox_rune_bridge",
+  "version": "2.1.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "rune",
+      "repo": "https://github.com/mburakmmm/rune.git",
+      "ref": "d90b66a68aacc08963beef0a1021ceb5c5a45cb2",
+      "require_signed_commit": false
+    }
+  ]
+}

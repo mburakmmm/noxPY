@@ -1,0 +1,154 @@
+name: Publish NoxPy Ecosystem Package
+
+on:
+  push:
+    tags:
+      - "nox-*-v*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package directory under packages/"
+        required: true
+        type: choice
+        options:
+          - nox-noxen
+          - nox-cipher
+          - nox-nova
+          - nox-pulse
+          - nox-rune
+      target:
+        description: "Publish target"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  NOX_VERSION: "v2.2.137"
+  NOXPY_VERSION: "0.7.0a2"
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      pkg_dir: ${{ steps.meta.outputs.pkg_dir }}
+      pkg_name: ${{ steps.meta.outputs.pkg_name }}
+      target: ${{ steps.meta.outputs.target }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            PKG="${{ inputs.package }}"
+            TGT="${{ inputs.target }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            PKG="${TAG%-v*}"
+            TGT="pypi"
+          fi
+          echo "pkg_dir=packages/${PKG}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG}" >> "$GITHUB_OUTPUT"
+          echo "target=${TGT}" >> "$GITHUB_OUTPUT"
+
+  build-wheels:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: macos-arm64
+            py: "3.15"
+            pyt: "3.15t"
+          - os: ubuntu-24.04
+            label: linux-x86_64
+            py: "3.15"
+            pyt: "3.15t"
+          - os: windows-2022
+            label: windows-x64
+            py: "3.15"
+            pyt: "3.15t"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Python 3.15 and 3.15t
+        run: |
+          uv python install ${{ matrix.py }} ${{ matrix.pyt }}
+          uv venv .venv --python ${{ matrix.py }}
+          uv pip install --python .venv/bin/python "noxpy==${NOXPY_VERSION}" || uv pip install --python .venv/Scripts/python.exe "noxpy==${NOXPY_VERSION}"
+      - name: Install Nox toolchain (${{ env.NOX_VERSION }})
+        shell: bash
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/mburakmmm/nox-lang/main/scripts/install.sh" | NOX_VERSION="${NOX_VERSION}" sh
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+      - name: Build native wheel(s) & verify unforced 3.15t
+        shell: bash
+        run: |
+          PY=".venv/bin/python"
+          [ -f ".venv/Scripts/python.exe" ] && PY=".venv/Scripts/python.exe"
+          cd "${{ needs.resolve.outputs.pkg_dir }}"
+          noxc fetch
+          "$PY" -m noxpy build --wheel --release --out ../../dist
+          uv venv .vt --python ${{ matrix.pyt }}
+          PYT=".vt/bin/python"
+          [ -f ".vt/Scripts/python.exe" ] && PYT=".vt/Scripts/python.exe"
+          uv pip install --python "$PYT" ../../dist/*.whl
+          MOD=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["tool"]["noxpy"]["module-name"])')
+          "$PYT" -c "import sys, ${MOD}; assert sys._is_gil_enabled() is False; print('3.15t OK:', '${MOD}')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.label }}
+          path: dist/*.whl
+
+  build-sdist:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: |
+          uv python install 3.15
+          uv venv .venv --python 3.15
+          uv pip install --python .venv/bin/python "noxpy==${NOXPY_VERSION}"
+          cd "${{ needs.resolve.outputs.pkg_dir }}"
+          ../../.venv/bin/python -m noxpy build --sdist --out ../../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  publish:
+    needs: [resolve, build-wheels, build-sdist]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify release manifest (dry-run)
+        uses: astral-sh/setup-uv@v5
+      - run: |
+          uv python install 3.15
+          uv venv .venv --python 3.15
+          uv pip install --python .venv/bin/python "noxpy==${NOXPY_VERSION}"
+          .venv/bin/python -m noxpy publish "${{ needs.resolve.outputs.pkg_dir }}" --dist-dir dist --dry-run --json
+      - name: Publish to TestPyPI
+        if: needs.resolve.outputs.target == 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist
+      - name: Publish to PyPI
+        if: needs.resolve.outputs.target == 'pypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

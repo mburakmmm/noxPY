@@ -1,0 +1,14 @@
+{
+  "name": "nox_cipher_bridge",
+  "version": "1.2.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "cipher",
+      "repo": "https://github.com/mburakmmm/cipher.git",
+      "ref": "a046dc9a6e98edaf9cbdb1b82b5cbd4b42569feb",
+      "require_signed_commit": false
+    }
+  ]
+}

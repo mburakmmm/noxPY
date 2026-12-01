@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a2] — 2026-12-01 (Performance, Ergonomics & Ecosystem Wave 1 Monorepo)
+
+### Added & Improved
+- **16-shard `NoxPyCtxShard` context pool & fast interpreter check:** Replaced the single module-wide `pool_lock` spinlock with a 16-shard `NoxPyCtxShard` pool (thread-local home shard + non-blocking work-stealing) and direct `PyInterpreterState_Get() != st->owner_interp` verification in [`native/include/noxpy_abi.h`](native/include/noxpy_abi.h) & [`native/cpython/noxpy_shim.c`](native/cpython/noxpy_shim.c) (mirrored in `python/noxpy/_native/`).
+- **Inline positional argument fast-path:** Added `kwnames == NULL && nargs == argc` fast-path argument binding in [`python/noxpy/codegen.py`](python/noxpy/codegen.py) and [`src/codegen/emit_c.nox`](src/codegen/emit_c.nox) (maintaining byte-for-byte parity).
+- **C-only keyword support (`default`, etc.):** Updated `_validate_ident` in [`python/noxpy/ir.py`](python/noxpy/ir.py) and [`src/codegen/ir.nox`](src/codegen/ir.nox) to reject only Python reserved keywords (`PYTHON_KEYWORDS`) while safely allowing C-only keywords like `default` (unlocking `nova.Headers.get(..., default=...)`).
+- **`pkg_bridge` class & PEP 440 fixes:** Fixed `generate_package_wrapper` in [`python/noxpy/pkg_bridge.py`](python/noxpy/pkg_bridge.py) to rewrite package-relative class types (`<mod>.<Class>`), box returned handles via private `_Raw_<Class>` subclasses, unbox class params via `._inner`, and normalize SemVer pre-release versions (`0.6.0-dev` → `0.6.0.dev0`).
+- **Upstream docs, benchmarks & Wave 1 distribution monorepo:** Archived [`UR-014` `v3-stable` promotion patch](docs/upstream/ur014-v3-stable-promotion-patch.md), [`UR-019` `host.zig` allocator/reaches perf blueprint](docs/upstream/ur019-host-value-allocator-and-reaches-perf.md), [`bench_noxen_pilot.py`](benchmarks/bench_noxen_pilot.py), [`experiment_all_10_frameworks.py`](benchmarks/experiment_all_10_frameworks.py) (10/10 frameworks passing on `3.15` & `3.15t`), and [`ecosystem/nox-packages-py/`](ecosystem/nox-packages-py/README.md) (Wave 1: `nox-noxen`, `nox-cipher`, `nox-nova`, `nox-pulse`, `nox-rune`).
+
 ## [0.7.0a1] — 2026-12-01 (Phases 7A–7D Alpha: Compiler-Owned Package Bindings, Windows .pyd, UR-015 OOM Barrier & Automated Downstream Publishing)
 
 ### Added (Phase 7D — Downstream Publishing & Ecosystem Distribution)

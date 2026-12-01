@@ -1,0 +1,14 @@
+{
+  "name": "nox_nova_bridge",
+  "version": "0.8.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "nova",
+      "repo": "https://github.com/mburakmmm/nova.git",
+      "ref": "88b2d40b3292ab597eade029465501bfb85a1fd8",
+      "require_signed_commit": false
+    }
+  ]
+}

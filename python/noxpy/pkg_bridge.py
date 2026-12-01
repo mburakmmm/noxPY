@@ -883,16 +883,119 @@ def _resolve_git_ref(pkg_root: Path, override_ref: str | None) -> str:
     return "main"
 
 
-def _emit_param_sig_and_call(params: list[dict[str, Any]]) -> tuple[str, str]:
+_BUILTIN_ABI_TYPE_NAMES = frozenset(
+    {
+        "int",
+        "float",
+        "bool",
+        "str",
+        "bytes",
+        "None",
+        "list",
+        "dict",
+        "tuple",
+        "HostObject",
+        "F64Buffer",
+        "I64Buffer",
+        "I32Buffer",
+        "U8Buffer",
+    }
+)
+
+
+def _split_optional_type(type_str: str) -> tuple[str, bool]:
+    t = " ".join(type_str.strip().split())
+    depth = 0
+    for i, ch in enumerate(t):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        elif ch == "|" and depth == 0:
+            lhs = t[:i].strip()
+            rhs = t[i + 1 :].strip()
+            if rhs == "None":
+                return lhs, True
+            if lhs == "None":
+                return rhs, True
+            return t, False
+    return t, False
+
+
+def _resolve_wrapped_class(
+    type_str: str,
+    cur_mod: str,
+    cls_by_fq: dict[str, dict[str, Any]],
+    cls_by_mod_name: dict[tuple[str, str], dict[str, Any]],
+) -> tuple[dict[str, Any] | None, bool]:
+    base_t, is_opt = _split_optional_type(type_str)
+    entry = cls_by_fq.get(base_t) or cls_by_mod_name.get((cur_mod, base_t))
+    return entry, is_opt
+
+
+def _has_unexported_class_ref(
+    type_str: str,
+    cur_mod: str,
+    cls_by_fq: dict[str, dict[str, Any]],
+    cls_by_mod_name: dict[tuple[str, str], dict[str, Any]],
+) -> bool:
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", type_str):
+        if tok in _BUILTIN_ABI_TYPE_NAMES:
+            continue
+        if tok in cls_by_fq or (cur_mod, tok) in cls_by_mod_name:
+            continue
+        return True
+    return False
+
+
+def _normalize_pep440_version(raw: str) -> str:
+    v = raw.strip()
+    m = re.match(r"^(\d+\.\d+\.\d+)[-.]?(dev|alpha|a|beta|b|rc)(\d*)$", v, re.IGNORECASE)
+    if m:
+        base, pre, num = m.group(1), m.group(2).lower(), m.group(3) or "0"
+        if pre == "dev":
+            return f"{base}.dev{num}"
+        if pre in ("alpha", "a"):
+            return f"{base}a{num}"
+        if pre in ("beta", "b"):
+            return f"{base}b{num}"
+        return f"{base}rc{num}"
+    return v
+
+
+def _emit_param_sig_and_call(
+    params: list[dict[str, Any]],
+    cur_mod: str = "",
+    cls_by_fq: dict[str, dict[str, Any]] | None = None,
+    cls_by_mod_name: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> tuple[str, str, list[str]]:
+    cls_by_fq = cls_by_fq or {}
+    cls_by_mod_name = cls_by_mod_name or {}
     sig_parts: list[str] = []
     call_parts: list[str] = []
-    for p in params:
-        decl = f"{p['name']}: {p['type']}"
+    pre_lines: list[str] = []
+    for idx, p in enumerate(params):
+        ptype = str(p["type"])
+        wrapped, is_opt = _resolve_wrapped_class(ptype, cur_mod, cls_by_fq, cls_by_mod_name)
+        if wrapped is not None:
+            wname = wrapped["py_name"]
+            decl_t = f"{wname} | None" if is_opt else wname
+            if is_opt:
+                arg_var = f"_arg_{idx}"
+                pre_lines.append(f"{arg_var}: {wrapped['inner_fq']} | None = None")
+                pre_lines.append(f"if {p['name']} is not None:")
+                pre_lines.append(f"    {arg_var} = {p['name']}._inner")
+                call_parts.append(arg_var)
+            else:
+                call_parts.append(f"{p['name']}._inner")
+        else:
+            decl_t = ptype
+            call_parts.append(p["name"])
+        decl = f"{p['name']}: {decl_t}"
         if p["default"] is not None:
             decl += f" = {p['default']}"
         sig_parts.append(decl)
-        call_parts.append(p["name"])
-    return ", ".join(sig_parts), ", ".join(call_parts)
+    return ", ".join(sig_parts), ", ".join(call_parts), pre_lines
 
 
 def generate_package_wrapper(
@@ -992,7 +1095,7 @@ def generate_package_wrapper(
     (out_root / "nox.json").write_text(json.dumps(nox_json, indent=2) + "\n", encoding="utf-8")
 
     dist_name = f"noxpy-{pkg_alias.replace('_', '-')}"
-    py_ver = str(report["version"])
+    py_ver = _normalize_pep440_version(str(report["version"]))
     toml_lines = [
         "[build-system]",
         'requires = ["noxpy>=0.1.0a1"]',
@@ -1027,6 +1130,28 @@ def generate_package_wrapper(
     )
     (out_root / "pyproject.toml").write_text("\n".join(toml_lines), encoding="utf-8")
 
+    cls_by_fq: dict[str, dict[str, Any]] = {}
+    cls_by_mod_name: dict[tuple[str, str], dict[str, Any]] = {}
+    for cls in chosen_classes:
+        entry = {
+            "py_name": cls["py_name"],
+            "inner_fq": f"{pkg_alias}.{cls['module']}.{cls['name']}",
+            "module": str(cls["module"]),
+            "name": str(cls["name"]),
+        }
+        cls_by_fq[f"{cls['module']}.{cls['name']}"] = entry
+        cls_by_mod_name[(str(cls["module"]), str(cls["name"]))] = entry
+
+    chosen_fns = [
+        fn
+        for fn in chosen_fns
+        if not any(
+            _has_unexported_class_ref(str(p["type"]), str(fn["module"]), cls_by_fq, cls_by_mod_name)
+            for p in fn["params"]
+        )
+        and not _has_unexported_class_ref(str(fn["return_type"]), str(fn["module"]), cls_by_fq, cls_by_mod_name)
+    ]
+
     needed_mods = sorted({str(x["module"]) for x in [*chosen_fns, *chosen_classes]})
     lib_lines = [
         f"# Auto-generated by `noxpy init --from-nox-package` targeting unmodified `{pkg_name}` ({ref}).",
@@ -1036,55 +1161,101 @@ def generate_package_wrapper(
         lib_lines.append(f"import {pkg_alias}.{m}")
     lib_lines.append("")
 
+    def _emit_body_return(
+        body_lines: list[str],
+        indent: str,
+        ret_t: str,
+        cur_mod: str,
+        target_call: str,
+    ) -> str:
+        ret_wrapped, ret_opt = _resolve_wrapped_class(ret_t, cur_mod, cls_by_fq, cls_by_mod_name)
+        if ret_wrapped is not None:
+            wname = ret_wrapped["py_name"]
+            if ret_opt:
+                body_lines.append(f"{indent}_ret: {ret_wrapped['inner_fq']} | None = {target_call}")
+                body_lines.append(f"{indent}if _ret is None:")
+                body_lines.append(f"{indent}    return None")
+                body_lines.append(f"{indent}return _Raw_{wname}(_ret)")
+                return f"{wname} | None"
+            body_lines.append(f"{indent}return _Raw_{wname}({target_call})")
+            return wname
+        if ret_t == "None":
+            body_lines.append(f"{indent}{target_call}")
+        else:
+            body_lines.append(f"{indent}return {target_call}")
+        return ret_t
+
     for cls in chosen_classes:
-        inner_fq = f"{pkg_alias}.{cls['module']}.{cls['name']}"
+        cmod = str(cls["module"])
+        inner_fq = f"{pkg_alias}.{cmod}.{cls['name']}"
         lib_lines.append('@export("instance_locked")')
         lib_lines.append(f"class {cls['py_name']}:")
         lib_lines.append(f"    _inner: {inner_fq}")
         lib_lines.append("")
         ctor = cls.get("constructor")
-        if ctor:
-            c_sig, c_call = _emit_param_sig_and_call(ctor["params"])
+        if ctor and not any(
+            _has_unexported_class_ref(str(p["type"]), cmod, cls_by_fq, cls_by_mod_name)
+            for p in ctor["params"]
+        ):
+            c_sig, c_call, c_pre = _emit_param_sig_and_call(ctor["params"], cmod, cls_by_fq, cls_by_mod_name)
             c_sig_full = f"self, {c_sig}" if c_sig else "self"
             lib_lines.append(f"    def __init__({c_sig_full}) -> None:")
+            for pl in c_pre:
+                lib_lines.append(f"        {pl}")
             lib_lines.append(f"        self._inner = {inner_fq}({c_call})")
             lib_lines.append("")
         for m in cls.get("methods", []):
-            m_sig, m_call = _emit_param_sig_and_call(m["params"])
-            mkind = m["method_kind"]
             ret_t = str(m["return_type"])
+            if any(
+                _has_unexported_class_ref(str(p["type"]), cmod, cls_by_fq, cls_by_mod_name)
+                for p in m["params"]
+            ) or _has_unexported_class_ref(ret_t, cmod, cls_by_fq, cls_by_mod_name):
+                continue
+            m_sig, m_call, m_pre = _emit_param_sig_and_call(m["params"], cmod, cls_by_fq, cls_by_mod_name)
+            mkind = m["method_kind"]
             async_kw = "async " if m["is_async"] else ""
             await_kw = "await " if m["is_async"] else ""
             if mkind == "property_get":
+                body_lines: list[str] = []
+                out_ret_t = _emit_body_return(body_lines, "        ", ret_t, cmod, f"self._inner.{m['name']}")
                 lib_lines.append("    @property")
-                lib_lines.append(f"    def {m['name']}(self) -> {ret_t}:")
-                lib_lines.append(f"        return self._inner.{m['name']}")
+                lib_lines.append(f"    def {m['name']}(self) -> {out_ret_t}:")
+                lib_lines.extend(body_lines)
                 lib_lines.append("")
             elif mkind == "staticmethod":
-                lib_lines.append("    @staticmethod")
-                lib_lines.append(f"    {async_kw}def {m['name']}({m_sig}) -> {ret_t}:")
+                body_lines = [f"        {pl}" for pl in m_pre]
                 tcall = f"{await_kw}{inner_fq}.{m['name']}({m_call})"
-                lib_lines.append(f"        {tcall}" if ret_t == "None" else f"        return {tcall}")
+                out_ret_t = _emit_body_return(body_lines, "        ", ret_t, cmod, tcall)
+                lib_lines.append("    @staticmethod")
+                lib_lines.append(f"    {async_kw}def {m['name']}({m_sig}) -> {out_ret_t}:")
+                lib_lines.extend(body_lines)
                 lib_lines.append("")
             else:
                 m_sig_full = f"self, {m_sig}" if m_sig else "self"
-                lib_lines.append(f"    {async_kw}def {m['name']}({m_sig_full}) -> {ret_t}:")
+                body_lines = [f"        {pl}" for pl in m_pre]
                 tcall = f"{await_kw}self._inner.{m['name']}({m_call})"
-                lib_lines.append(f"        {tcall}" if ret_t == "None" else f"        return {tcall}")
+                out_ret_t = _emit_body_return(body_lines, "        ", ret_t, cmod, tcall)
+                lib_lines.append(f"    {async_kw}def {m['name']}({m_sig_full}) -> {out_ret_t}:")
+                lib_lines.extend(body_lines)
                 lib_lines.append("")
 
+        lib_lines.append(f"class _Raw_{cls['py_name']}({cls['py_name']}):")
+        lib_lines.append(f"    def __init__(self, inner: {inner_fq}) -> None:")
+        lib_lines.append("        self._inner = inner")
+        lib_lines.append("")
+
     for fn in chosen_fns:
-        sig_str, call_str = _emit_param_sig_and_call(fn["params"])
+        fmod = str(fn["module"])
+        sig_str, call_str, fn_pre = _emit_param_sig_and_call(fn["params"], fmod, cls_by_fq, cls_by_mod_name)
         ret_t = str(fn["return_type"])
         async_kw = "async " if fn["is_async"] else ""
         await_kw = "await " if fn["is_async"] else ""
+        body_lines = [f"    {pl}" for pl in fn_pre]
+        target_call = f"{await_kw}{pkg_alias}.{fmod}.{fn['name']}({call_str})"
+        out_ret_t = _emit_body_return(body_lines, "    ", ret_t, fmod, target_call)
         lib_lines.append("@export")
-        lib_lines.append(f"{async_kw}def {fn['py_name']}({sig_str}) -> {ret_t}:")
-        target_call = f"{await_kw}{pkg_alias}.{fn['module']}.{fn['name']}({call_str})"
-        if ret_t == "None":
-            lib_lines.append(f"    {target_call}")
-        else:
-            lib_lines.append(f"    return {target_call}")
+        lib_lines.append(f"{async_kw}def {fn['py_name']}({sig_str}) -> {out_ret_t}:")
+        lib_lines.extend(body_lines)
         lib_lines.append("")
 
     (out_root / "src" / "lib.nox").write_text("\n".join(lib_lines), encoding="utf-8")

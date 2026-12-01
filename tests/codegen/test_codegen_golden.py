@@ -131,6 +131,66 @@ class TestCodegenGolden(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, f"clang failed:\n{res.stderr}")
 
+    def test_c_only_keyword_default_compiles_clean_under_clang_werror(self) -> None:
+        kw_manifest = {
+            "schema_version": 1,
+            "compiler": {"name": "noxc", "version": "2.2.137", "commit": "abc123"},
+            "module": {"name": "pkg._kw", "source": "src/lib.nox"},
+            "exports": [
+                {
+                    "kind": "class",
+                    "id": "pkg::Headers",
+                    "name": "Headers",
+                    "thread_policy": "instance_locked",
+                    "span": {"file": "src/lib.nox", "line": 1, "column": 1},
+                    "constructor": {"c_symbol": "nox_host_export_pkg_Headers___new__", "params": []},
+                    "methods": [
+                        {
+                            "name": "get",
+                            "method_kind": "instance",
+                            "c_symbol": "nox_host_export_pkg_Headers_get",
+                            "params": [
+                                {"name": "name", "type": "str"},
+                                {"name": "default", "type": "str", "has_default": True, "default": {"type": "str", "value": ""}},
+                            ],
+                            "return_type": "str",
+                        },
+                        {
+                            "name": "default",
+                            "method_kind": "staticmethod",
+                            "c_symbol": "nox_host_export_pkg_Headers_default",
+                            "params": [],
+                            "return_type": "Headers",
+                            "return_marshal": "handle",
+                        },
+                    ],
+                }
+            ],
+        }
+        ir = parse_upstream_metadata_json(kw_manifest)
+        c_src = generate_c_adapter(ir)
+        py_inc = sysconfig.get_path("include")
+        assert py_inc
+        with tempfile.TemporaryDirectory() as td:
+            c_path = Path(td) / "kw_adapter.c"
+            c_path.write_text(c_src, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    "clang",
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fsyntax-only",
+                    f"-I{ROOT / 'native' / 'include'}",
+                    f"-I{py_inc}",
+                    str(c_path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"clang failed on C-keyword adapter:\n{res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

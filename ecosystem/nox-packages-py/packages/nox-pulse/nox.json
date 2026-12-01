@@ -1,0 +1,14 @@
+{
+  "name": "nox_pulse_bridge",
+  "version": "0.2.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "pulse",
+      "repo": "https://github.com/mburakmmm/pulse.git",
+      "ref": "7bfb4a31286755323f418ca744bcca28d7b80073",
+      "require_signed_commit": false
+    }
+  ]
+}

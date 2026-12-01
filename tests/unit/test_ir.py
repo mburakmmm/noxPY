@@ -67,6 +67,37 @@ class TestIR(unittest.TestCase):
             parse_upstream_metadata_json(bad)
         self.assertEqual(ctx.exception.code, "NPY-E-TYPE")
 
+    def test_allows_c_only_keyword_like_default_on_param_and_method(self) -> None:
+        ok_manifest = copy.deepcopy(SAMPLE_MANIFEST)
+        ok_manifest["exports"][0]["params"] = [  # type: ignore[index]
+            {"name": "key", "type": "str"},
+            {"name": "default", "type": "str", "has_default": True, "default": {"type": "str", "value": ""}},
+        ]
+        ok_manifest["exports"].append(  # type: ignore[attr-defined]
+            {
+                "kind": "class",
+                "id": "pkg::Cfg",
+                "name": "Cfg",
+                "thread_policy": "instance_locked",
+                "span": {"file": "src/lib.nox", "line": 30, "column": 1},
+                "constructor": {"c_symbol": "nox_host_export_pkg_Cfg___new__", "params": []},
+                "methods": [
+                    {
+                        "name": "default",
+                        "method_kind": "staticmethod",
+                        "c_symbol": "nox_host_export_pkg_Cfg_default",
+                        "params": [],
+                        "return_type": "Cfg",
+                        "return_marshal": "handle",
+                    }
+                ],
+            }
+        )
+        ir = parse_upstream_metadata_json(ok_manifest)
+        fn_zeta = next(f for f in ir.functions if f.name == "zeta")
+        self.assertEqual(fn_zeta.params[1].name, "default")
+        self.assertEqual(ir.classes[0].methods[0].name, "default")
+
     def test_rejects_unsupported_type(self) -> None:
         for bad_ty in ("set[int]", "CustomClass", "tuple__int_str", "list[int | None]", "dict[list[int], int]", "tuple[]"):
             bad = copy.deepcopy(SAMPLE_MANIFEST)

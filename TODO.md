@@ -130,11 +130,12 @@
 
 ---
 
-## Phase 7 — `1.0` Stable Release & Universal Ecosystem (`noxc v2.2.116`)
+## Phase 7 — `1.0` Stable Release & Universal Ecosystem (`noxc v2.2.132`)
 - [x] Finalize config (`export`, `export-modules`, `export-select`, `specialize`, `strict-export` in Python & Nox), compiler-owned `--export-public`/`--specialize` IR, and dual `abi3`/`abi3t` + Windows `noxrt.lib` (`UR-017`) packaging.
-- [x] Upgrade `pkg_bridge.py` & CLI to compiler-owned `noxc expand --public-api --json` (`UR-016`) and verify unmodified `atlas`, `noxen`, and `nova` dual-mode wheels (`tests/packaging/test_phase7b_ur016_ecosystem.py`).
-- [x] Complete `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `UPSTREAM_REQUIREMENTS.md`, and `docs/evidence/phase7b-2026-11-30.md`.
-- [x] Run full Section 19 CI pipeline (`hygiene-and-workflows`, `python-unit-and-codegen`, `native-abi3t-shim-dual-mode`, `native-nox-end-to-end` incl. `UR-016` + `atlas`/`noxen` + `manylinux` + UBSan + soak, and `windows-nox-native-e2e` with real `noxrt.lib` `.pyd` wheels on `3.15` & `3.15t`).
+- [x] Upgrade `pkg_bridge.py` & CLI to compiler-owned `noxc expand --public-api --json` (`UR-016`, fail-fast on compiler/JSON errors) and verify unmodified `atlas`, `noxen`, and `nova` dual-mode wheels (`tests/packaging/test_phase7b_ur016_ecosystem.py`).
+- [x] Integrate `nox-lang v2.2.132` (`UR-015` Host OOM barrier + poisoned-context eviction via `noxpy_module_ctx_release_status`, `ur015_recoverable_overflow.sh`), Windows `Py_GIL_DISABLED` ABI/cache-key isolation, and strict `manylinux` GLIBC audit + real `quay.io/pypa/manylinux_2_28_x86_64` container CI verification.
+- [x] Complete `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `UPSTREAM_REQUIREMENTS.md`, `docs/evidence/phase7b-2026-11-30.md`, and `docs/evidence/phase7c-2026-12-01.md`.
+- [x] Run full Section 19 CI pipeline (`hygiene-and-workflows`, `python-unit-and-codegen`, `native-abi3t-shim-dual-mode`, `native-nox-end-to-end` incl. `UR-015` + `UR-016` + pinned `atlas`/`noxen`/`nova` + `manylinux_2_28` container + UBSan + soak, and `windows-nox-native-e2e` with real `noxrt.lib` `.pyd` wheels on `3.15` & `3.15t`).
 - [ ] Maintainer release tag sign-off (`v0.7.0a1` / `v1.0.0`):
   - [ ] Bump `[project].version` in `pyproject.toml`, `__version__` in `python/noxpy/__init__.py`, and promote `## [Unreleased]` in `CHANGELOG.md` for chosen release tag.
   - [ ] Tag and publish via `.github/workflows/release.yml` (OIDC PyPI + GitHub Release provenance).

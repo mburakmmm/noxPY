@@ -146,7 +146,7 @@ jobs:
           path: build_ci/_noxpy_shim_test.abi3t.so
 
   native-nox-end-to-end:
-    name: Native Nox Toolchain E2E (${{ matrix.os }} / v2.2.116)
+    name: Native Nox Toolchain E2E (${{ matrix.os }} / v2.2.132)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -164,20 +164,20 @@ jobs:
         with:
           python-version: "3.15t"
           allow-prereleases: true
-      - name: Install SHA-256 verified nox-lang v2.2.116
+      - name: Install SHA-256 verified nox-lang v2.2.132
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.nox-lang" /tmp/nox-dl
           if [ "${{ runner.os }}" = "macOS" ]; then
-            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-macos-arm64.tar.gz"
-            SHA="20cd2b814a560696ec58576ad8ee3e3e2e4a4f447204e2c01ec21e2e94fac7ad"
+            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.132/nox-lang-v2.2.132-macos-arm64.tar.gz"
+            SHA="a19ec2e0a08bf802d05e1a28e94e7e8b74f3b1a2d6cd99b148c57b98eeee784f"
             TAR="/tmp/nox-dl/nox.tar.gz"
             curl -fsSL "$URL" -o "$TAR"
             echo "$SHA  $TAR" | shasum -a 256 -c -
           else
-            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-linux-x64.tar.gz"
-            SHA="9ab7e9e701587cd4ed8bf1d99b332d2ec11d0ecd711054eb21e7c70d7a331480"
+            URL="https://github.com/mburakmmm/nox-lang/releases/download/v2.2.132/nox-lang-v2.2.132-linux-x64.tar.gz"
+            SHA="e195e9209c81a2d6e57671135f8c2d9afe87fbd7c763cf8ed21f20d4b060cc59"
             TAR="/tmp/nox-dl/nox.tar.gz"
             curl -fsSL "$URL" -o "$TAR"
             echo "$SHA  $TAR" | sha256sum -c -
@@ -188,17 +188,18 @@ jobs:
       - name: Install uv
         run: |
           "${{ steps.py_gil.outputs.python-path }}" -m pip install --quiet uv
-      - name: Run Nox language tests, UR-016 reproducer, fuzz, Phase 3A heap types, and Phase 1–7B real wheels
+      - name: Run Nox language tests, UR-015/UR-016 reproducers, fuzz, Phase 3A heap types, and Phase 1–7C real wheels
         env:
           NOXPY_REQUIRE_NATIVE: "1"
           NOXPY_PYTHON_315T: ${{ steps.py_ft.outputs.python-path }}
         run: |
           noxc test tests/nox
+          ./tests/reproducers/ur015_recoverable_overflow.sh
           ./tests/reproducers/ur016_universal_package_bindings.sh
           "${{ steps.py_gil.outputs.python-path }}" -m unittest discover -s tests/fuzz -v
           "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/unit/test_phase3_heap_types.py -v
           "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase1_wheels.py tests/packaging/test_phase2_packaging.py tests/packaging/test_phase3_classes.py tests/packaging/test_phase4_callbacks_async.py tests/packaging/test_phase5_buffers_atlas.py tests/packaging/test_phase6_arrow_noxen_subinterp.py tests/packaging/test_phase6_5_hardening.py tests/packaging/test_phase6_5_universal_packages.py tests/packaging/test_phase7b_ur016_ecosystem.py tests/stress/test_phase7a_soak.py -v
-      - name: Verify pinned real upstream Noxen & Atlas E2E (3.15 + 3.15t)
+      - name: Verify pinned real upstream Noxen, Atlas & Nova E2E (3.15 + 3.15t)
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}/python
@@ -228,15 +229,26 @@ jobs:
             --portable --fetch --json
           "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/atlas_wrap" --out-dir "$WORK/dist" --release --json
 
+          git clone --quiet https://github.com/mburakmmm/nova.git "$WORK/nova"
+          git -C "$WORK/nova" checkout --quiet 88b2d40b3292ab597eade029465501bfb85a1fd8
+          "${{ steps.py_gil.outputs.python-path }}" -m noxpy init \
+            --from-nox-package "$WORK/nova" \
+            --out "$WORK/nova_wrap" \
+            --module-name nova_upstream \
+            --modules codec \
+            --select normalize_encoding \
+            --portable --fetch --json
+          "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/nova_wrap" --out-dir "$WORK/dist" --release --json
+
           IDX=0
           for PY in "${{ steps.py_gil.outputs.python-path }}" "${{ steps.py_ft.outputs.python-path }}"; do
             IDX=$((IDX + 1))
             V="$WORK/venv_$IDX"
             uv venv --quiet --python "$PY" "$V"
             uv pip install --quiet --python "$V/bin/python" "$WORK"/dist/*.whl
-            "$V/bin/python" -c 'import noxen_upstream as nx, atlas_upstream as ax; assert nx.is_valid_email("alice@example.org") is True; assert nx.is_valid_ipv4("192.168.1.1") is True; fe = nx.FieldError("e", "bad", "m", "s", "i"); assert "[bad]" in str(fe); assert ax.checked_add_int64(20, 22) == 42; assert ax.is_nan(float("nan")) is True'
+            "$V/bin/python" -c 'import noxen_upstream as nx, atlas_upstream as ax, nova_upstream as nv; assert nx.is_valid_email("alice@example.org") is True; assert nx.is_valid_ipv4("192.168.1.1") is True; fe = nx.FieldError("e", "bad", "m", "s", "i"); assert "[bad]" in str(fe); assert ax.checked_add_int64(20, 22) == 42; assert ax.is_nan(float("nan")) is True; assert nv.normalize_encoding("GZIP") == "gzip"'
           done
-      - name: Verify Linux manylinux glibc audit & full-runtime UBSan link
+      - name: Verify real manylinux_2_28 container wheel + auditwheel & full-runtime UBSan link
         if: runner.os == 'Linux'
         shell: bash
         env:
@@ -246,9 +258,29 @@ jobs:
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           cp -r examples/hello "$WORK/hello"
-          NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 NOXPY_MAX_GLIBC=2.39 \
-            "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/hello" --out-dir "$WORK/dist" --release --json
-          ls "$WORK"/dist/*-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl
+          mkdir -p "$WORK/dist_ml"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$HOME/.nox-lang:/nox:ro" \
+            -v "$WORK:/work" \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            bash -euo pipefail -c '
+              export PATH="/nox/bin:/root/.local/bin:$PATH"
+              export PYTHONPATH="/src/python"
+              curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
+              uv python install 3.15 3.15t
+              PY315="$(uv python find 3.15)"
+              PY315T="$(uv python find 3.15t)"
+              NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 "$PY315" -m noxpy build /work/hello --out-dir /work/dist_ml --release --json
+              WHL="$(ls /work/dist_ml/*-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl)"
+              auditwheel show "$WHL" | grep -E "manylinux_2_(17|24|27|28)_x86_64"
+              for PY in "$PY315" "$PY315T"; do
+                V="/tmp/v_$(basename "$PY")"
+                uv venv --quiet --python "$PY" "$V"
+                uv pip install --quiet --python "$V/bin/python" "$WHL"
+                "$V/bin/python" -c "import hello; assert hello.add(20, 22) == 42"
+              done
+            '
 
           PY_INC="$("${{ steps.py_gil.outputs.python-path }}" -c "import sysconfig; print(sysconfig.get_path('include'))")"
           NOX_INC="$HOME/.nox-lang/include"
@@ -268,7 +300,7 @@ jobs:
             "${{ steps.py_ft.outputs.python-path }}" -c 'import sys, hello; assert not sys._is_gil_enabled(); assert hello.add(20, 22) == 42; assert not sys._is_gil_enabled()'
 
   windows-nox-native-e2e:
-    name: Windows Native .pyd E2E (windows-latest / v2.2.116)
+    name: Windows Native .pyd E2E (windows-latest / v2.2.132)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -282,13 +314,13 @@ jobs:
         with:
           python-version: "3.15t"
           allow-prereleases: true
-      - name: Install SHA-256 verified nox-lang v2.2.116 (Windows x64)
+      - name: Install SHA-256 verified nox-lang v2.2.132 (Windows x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $zip = Join-Path $env:RUNNER_TEMP "nox-lang-windows-x64.zip"
-          $url = "https://github.com/mburakmmm/nox-lang/releases/download/v2.2.116/nox-lang-v2.2.116-windows-x64.zip"
-          $expected = "a85ebd5b8c463ed4802bfa6f4c27b7c597bfaff2f1a4c7ec9d62f8708b1ef0fb"
+          $url = "https://github.com/mburakmmm/nox-lang/releases/download/v2.2.132/nox-lang-v2.2.132-windows-x64.zip"
+          $expected = "2d8c0ce11c3eed8846fdccb4a2a7db28b71df60e2d10ce81812c9f3dc3768e41"
           Invoke-WebRequest -Uri $url -OutFile $zip
           $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "SHA-256 mismatch: expected $expected, got $actual" }

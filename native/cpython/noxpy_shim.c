@@ -878,6 +878,17 @@ void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
     }
 }
 
+void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, NoxHostStatus rc) {
+    if (!st || !ctx) {
+        return;
+    }
+    if (rc == NOX_HOST_ERR_NOMEM || rc == NOX_HOST_ERR_STATE) {
+        destroy_host_context(st->host_ops, ctx);
+        return;
+    }
+    noxpy_module_ctx_release(st, ctx);
+}
+
 static void noxpy_module_retire_ctx(NoxPyModuleState *st, const NoxPyHostOps *ops, NoxHostContext *ctx) {
     if (!ctx || !ops) {
         return;

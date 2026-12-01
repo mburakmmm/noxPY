@@ -237,9 +237,10 @@ assert au.is_nan(float("nan")) is True
 assert au.is_inf(float("inf")) is True
 try:
     au.checked_add_int64((1 << 63) - 1, 1)
-    raise AssertionError("expected ShapeError/Overflow")
-except Exception:
+except (OverflowError, RuntimeError):
     pass
+else:
+    raise AssertionError("expected OverflowError/RuntimeError from checked_add_int64 overflow")
 
 assert nu.is_valid_email("alice@example.org") is True
 assert nu.is_valid_uuid("550e8400-e29b-41d4-a716-446655440000") is True

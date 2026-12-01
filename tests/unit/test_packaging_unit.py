@@ -169,6 +169,49 @@ class TestPackagingUnit(unittest.TestCase):
             removed = clean_project(proj)
             self.assertEqual(removed, [".noxpy-cache"])
 
+    def test_windows_abi_uses_build_config_and_cache_key_separates_abi(self) -> None:
+        from unittest.mock import patch
+        from noxpy.audit import _resolve_linux_max_glibc
+        from noxpy.build import _compute_cache_key
+        from noxpy.errors import DiagnosticLocation
+
+        with (
+            patch("noxpy.build.sys.platform", "win32"),
+            patch("noxpy.build.sysconfig.get_config_var", return_value=1),
+            patch("noxpy.build.sys._is_gil_enabled", return_value=True, create=True),
+        ):
+            self.assertEqual(_wheel_abi_tags("win_amd64"), ("abi3t", ("cp315-abi3t-win_amd64",)))
+
+        with (
+            patch("noxpy.build.sys.platform", "win32"),
+            patch("noxpy.build.sysconfig.get_config_var", return_value=0),
+        ):
+            self.assertEqual(_wheel_abi_tags("win_amd64"), ("abi3", ("cp315-abi3-win_amd64",)))
+
+        native_root = ROOT / "native"
+        common = dict(
+            noxc_sha="a" * 64,
+            noxrt_sha="b" * 64,
+            cc_version="clang 19",
+            upstream_host_h_bytes=b"/*h*/",
+            pyproject_bytes=b"[project]\nname='x'\n",
+            nox_sources=(("src/lib.nox", b"def f() -> int: return 1\n"),),
+            lock_digest="c" * 64,
+            native_root=native_root,
+            release=True,
+            plat_tag="win_amd64",
+        )
+        self.assertNotEqual(
+            _compute_cache_key(**common, abi_tag="abi3"),
+            _compute_cache_key(**common, abi_tag="abi3t"),
+        )
+
+        loc = DiagnosticLocation(file="test.so")
+        self.assertEqual(_resolve_linux_max_glibc("manylinux_2_28_x86_64", "", loc), ((2, 28), "2.28"))
+        self.assertEqual(_resolve_linux_max_glibc("manylinux_2_28_x86_64", "2.28", loc), ((2, 28), "2.28"))
+        with self.assertRaises(NoxPyError):
+            _resolve_linux_max_glibc("manylinux_2_28_x86_64", "2.39", loc)
+
 
 if __name__ == "__main__":
     unittest.main()

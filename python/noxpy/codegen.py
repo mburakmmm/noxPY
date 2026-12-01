@@ -802,7 +802,7 @@ def _emit_module_or_class_callable(
         lines.append("    if (rc != NOX_HOST_OK) {")
         lines.append(f"        {raise_fn}rc, err);")
         if not buf_indices:
-            lines.append("        noxpy_module_ctx_release(st, ctx);")
+            lines.append("        noxpy_module_ctx_release_status(st, ctx, rc);")
         lines.append(f"        {rel_lease}")
         lines.append("        return NULL;")
         lines.append("    }")

@@ -184,6 +184,20 @@ class Box[T]:
             self.assertEqual(init_data["distribution_name"], "noxpy-samplepkg")
             self.assertTrue((out / "src" / "lib.nox").is_file())
 
+    def test_noxc_failure_fails_fast_instead_of_silent_regex_fallback(self) -> None:
+        from noxpy.pkg_bridge import _find_noxc_optional
+
+        if _find_noxc_optional() is None:
+            self.skipTest("requires noxc on PATH or ~/.nox-lang/bin/noxc")
+        with tempfile.TemporaryDirectory(prefix="noxpy-bridge-err-") as td:
+            pkg = Path(td) / "brokenpkg"
+            (pkg / "src").mkdir(parents=True)
+            (pkg / "nox.json").write_text('{"name": "brokenpkg", "version": "0.1.0"}\n', encoding="utf-8")
+            (pkg / "src" / "broken.nox").write_text("def broken( -> int:\n    return 1\n", encoding="utf-8")
+            with self.assertRaises(NoxPyError) as ctx:
+                inspect_nox_package(pkg, modules=["broken"])
+            self.assertEqual(ctx.exception.code, "NPY-E-CODEGEN")
+
 
 if __name__ == "__main__":
     unittest.main()

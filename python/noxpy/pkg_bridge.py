@@ -567,13 +567,29 @@ def _inspect_via_noxc(
     cmd.append(str(root))
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
-        return None
+        err_text = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()
+        low = err_text.lower()
+        if "--public-api" in low and ("unknown" in low or "unrecognized" in low):
+            return None
+        raise NoxPyError(
+            "NPY-E-CODEGEN",
+            f"noxc expand --public-api --json failed (exit {res.returncode}): {err_text}",
+            location=DiagnosticLocation(file=str(root)),
+        )
     try:
         data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
+    except json.JSONDecodeError as exc:
+        raise NoxPyError(
+            "NPY-E-CODEGEN",
+            f"noxc expand --public-api --json returned invalid JSON: {exc}",
+            location=DiagnosticLocation(file=str(root)),
+        ) from exc
     if not isinstance(data, dict) or int(data.get("schema_version") or 0) < 2:
-        return None
+        raise NoxPyError(
+            "NPY-E-CODEGEN",
+            f"noxc expand --public-api --json returned invalid schema v2 payload for {root}",
+            location=DiagnosticLocation(file=str(root)),
+        )
 
     exportable: list[dict[str, Any]] = []
     exportable_classes: list[dict[str, Any]] = []

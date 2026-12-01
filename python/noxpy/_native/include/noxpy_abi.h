@@ -197,6 +197,9 @@ void noxpy_module_lease_release(NoxPyModuleState *st);
  */
 int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx);
 void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx);
+/* Release ctx back to pool unless rc indicates a poisoned context (NOMEM/STATE),
+ * in which case destroy ctx cleanly instead of returning it to the pool (UR-015). */
+void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, NoxHostStatus rc);
 
 /*
  * Transition module state to CLOSING, drain active_calls, destroy all cached contexts, mark CLOSED.

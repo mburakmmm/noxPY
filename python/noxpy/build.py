@@ -257,11 +257,18 @@ def format_metadata_text(cfg: NoxPyProjectConfig, *, summary: str | None = None)
     return "\n".join(lines) + "\n"
 
 
+def _is_free_threaded_build() -> bool:
+    """Detect whether the active CPython interpreter was built with Py_GIL_DISABLED."""
+    val = sysconfig.get_config_var("Py_GIL_DISABLED")
+    if val is not None:
+        return bool(int(val)) if isinstance(val, (int, str)) and str(val).isdigit() else bool(val)
+    return "t" in getattr(sys, "abiflags", "")
+
+
 def _wheel_abi_tags(plat_tag: str) -> tuple[str, tuple[str, ...]]:
     """Return `(wheel_abi_part, tuple_of_pep425_tags)` for the active target platform."""
     if sys.platform == "win32":
-        gil_disabled = hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled()
-        abi_tag = "abi3t" if gil_disabled else "abi3"
+        abi_tag = "abi3t" if _is_free_threaded_build() else "abi3"
         return abi_tag, (f"cp315-{abi_tag}-{plat_tag}",)
     return "abi3.abi3t", (f"cp315-abi3-{plat_tag}", f"cp315-abi3t-{plat_tag}")
 
@@ -409,6 +416,7 @@ def _compute_cache_key(
     native_root: Path,
     release: bool,
     plat_tag: str,
+    abi_tag: str = "abi3.abi3t",
 ) -> str:
     h = hashlib.sha256()
     parts: list[bytes] = [
@@ -420,6 +428,7 @@ def _compute_cache_key(
         lock_digest.encode("utf-8"),
         b"release=1" if release else b"release=0",
         plat_tag.encode("utf-8"),
+        f"abi={abi_tag}".encode("utf-8"),
         (Path(__file__).resolve().parent / "codegen.py").read_bytes(),
         (Path(__file__).resolve().parent / "ir.py").read_bytes(),
         pyproject_bytes,
@@ -452,6 +461,7 @@ def _compile_and_audit_extension(
     cc_version = _c_compiler_version(cc)
     lock_digest = compute_lock_digest(proj_root)
     plat_tag = compute_platform_tag()
+    abi_tag, _ = _wheel_abi_tags(plat_tag)
 
     cache_key = _compute_cache_key(
         noxc_sha=noxc_sha,
@@ -464,6 +474,7 @@ def _compile_and_audit_extension(
         native_root=native_root,
         release=release,
         plat_tag=plat_tag,
+        abi_tag=abi_tag,
     )
     cache_root = proj_root / ".noxpy-cache"
     cache_entry = cache_root / cache_key
@@ -566,7 +577,7 @@ def _compile_and_audit_extension(
                 "-lm",
             ]
         elif sys.platform == "win32":
-            gil_disabled = hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled()
+            gil_disabled = _is_free_threaded_build()
             lib_name = "python3t.lib" if gil_disabled else "python3.lib"
             py3_lib = Path(sys.base_prefix) / "libs" / lib_name
             if not py3_lib.is_file():

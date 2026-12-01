@@ -1,11 +1,11 @@
 # UPSTREAM_REQUIREMENTS.md — Nox Compiler & Runtime Requirements for NoxPy
 
-> **Current Installed & CI-Verified Upstream Baseline:** `nox-lang v2.2.116` (`noxc 2.2.116`, upstream `v2.2.75`–`v2.2.116`)
+> **Current Installed & CI-Verified Upstream Baseline:** `nox-lang v2.2.132` (`noxc 2.2.132`, upstream `v2.2.75`–`v2.2.132`)
 > **Initial Observed Baseline (Historical):** `nox-lang v2.2.70` (commit `4dc061f8c8443f8575092c2652d1109b6f4697e9`)
-> **Installed Toolchain Verified (2026-11-30):**
-> - `noxc`: `/Users/melihburakmemis/.nox-lang/bin/noxc` (`noxc 2.2.116`, SHA-256: `ca9c368e24f5852640831858c031d1968bc29bd329c9730fa3130ba0bdf25faf`)
-> - `noxrt.o`: `/Users/melihburakmemis/.nox-lang/lib/noxrt.o` (SHA-256: `368f6491a8568f3e145a82f251f3ba8394a17326f4a1fa568bbfef1aeb8173d5`)
-> - `nox_host.h`: `/Users/melihburakmemis/.nox-lang/include/nox_host.h` (`NOX_HOST_ABI_VERSION = 3u`, `v3-rc`)
+> **Installed Toolchain Verified (2026-12-01):**
+> - `noxc`: `/Users/melihburakmemis/.nox-lang/bin/noxc` (`noxc 2.2.132`, SHA-256: `9d2db511e027a72736def83ad49776b7d9fac7bec1821bb8fdeeafd798c069a8`)
+> - `noxrt.o`: `/Users/melihburakmemis/.nox-lang/lib/noxrt.o` (SHA-256: `7ae7c4b7299c267397da37ad24271cdfcad1c4d5a8b032237141147f38a62a6b`)
+> - `nox_host.h`: `/Users/melihburakmemis/.nox-lang/include/nox_host.h` (`NOX_HOST_ABI_VERSION = 3u`, `v3-rc` — all NoxPy Phases 0–7C gates verified)
 
 Per [`AGENTS.md`](AGENTS.md) §2 and §6, NoxPy tracks all compiler/runtime requirements needed from upstream `nox-lang` with executable verification scripts in [`tests/reproducers/`](tests/reproducers/).
 
@@ -57,8 +57,8 @@ Per [`AGENTS.md`](AGENTS.md) §2 and §6, NoxPy tracks all compiler/runtime requ
 | `UR-011` | Batch F | **Phase 4 (`0.4`: Async Tasks)** | `@export async def` C start/cancel/take-result/release API (`NoxHostTask`), `NOX_HOST_ERR_CANCELLED`, recoverable scheduler deadlock | **Resolved in `v2.2.91`** (`@pyiterator` needs only `UR-009`) |
 | `UR-012` | Batch G | **Phase 5 & 6 (`0.5/0.6`: Buffers, NumPy, Atlas, Arrow)** | Pinned zero-copy contiguous views (`nox_host_handle_pin_buffer` / `unpin`, `NOX_HOST_ERR_BUSY`) + bulk `NOX_HOST_VALUE_TYPED_ARRAY` (`NoxHostDType`) | **Resolved in `v2.2.92`** |
 | `UR-013` | Batch G/H | **Phase 4/6/7 (`0.4/0.6/1.0`: Allocator, Subinterpreters, Windows P0)** | Wire `NoxHostContextConfig.allocator` (`NoxHostAllocator`), `nox_host_capabilities()`, subinterpreter global isolation, Windows COFF `.dll`/`.obj` `--host-abi` parity | **Resolved in `v2.2.93`** (Windows DLL exports exactly `nox_host_*`; real-Windows `.pyd` load still to be validated by NoxPy) |
-| `UR-014` | Batch H | **Phase 7 (`1.0`: Staged Freeze `v3-rc` -> `v3-stable`)** | Stage 1 (`v3-rc`): C11 `_Static_assert` ABI layout gate + append-only freeze + `b"..."` default literal; Stage 2 (`v3-stable`): promote in `docs/apis/stability.md` after Phases 3–6 validation | **Stage 1 (`v3-rc`) done in `v2.2.93`**; Stage 2 (`v3-stable`) **waits for NoxPy Phases 3–6** |
-| `UR-015` | Batch H | **Phase 7 (`1.0`: Hosted Recoverable Trap Containment)** | `--host-abi` recoverable integer overflow (`NOX_HOST_ERR_OVERFLOW = 11`) and OOM (`NOX_HOST_ERR_NOMEM = 2`) containment + `NOX_HOST_CAP_RECOVERABLE_TRAPS` instead of `haltProcess` | **Overflow resolved in `v2.2.93`**; **OOM partly open** (runtime-internal OOM still ends the process; needs a guarded-stack/`setjmp` barrier decision) |
+| `UR-014` | Batch H | **Phase 7 (`1.0`: Staged Freeze `v3-rc` -> `v3-stable`)** | Stage 1 (`v3-rc`): C11 `_Static_assert` ABI layout gate + append-only freeze + `b"..."` default literal; Stage 2 (`v3-stable`): promote in `docs/apis/stability.md` after Phases 3–6 validation | **Stage 1 (`v3-rc`) done in `v2.2.93`; all NoxPy Phases 0–7C validated on `v2.2.132`** (ready for upstream `v3-stable` doc promotion in `nox-lang`) |
+| `UR-015` | Batch H | **Phase 7 (`1.0`: Hosted Recoverable Trap Containment)** | `--host-abi` recoverable integer overflow (`NOX_HOST_ERR_OVERFLOW = 11`) and OOM (`NOX_HOST_ERR_NOMEM = 2`) containment + `NOX_HOST_CAP_RECOVERABLE_TRAPS` instead of `haltProcess` | **Resolved & Verified (`v2.2.93` overflow + `v2.2.117` Host OOM barrier, verified on `v2.2.132`)** (`ur015_recoverable_overflow.sh` + poisoned-context eviction in `noxpy_shim.c`) |
 | `UR-016` | Batch I | **Phase 7B (`0.7.0` / `1.0`: Universal Nox Package Bindings)** | Package-relative intra-package import resolution (`atlas.values -> import errors`), compiler-owned `noxc expand --public-api --json`, `--export-public`, concrete `--specialize`, and non-generic public class export completeness. See [`docs/upstream/ur016-universal-package-bindings.md`](docs/upstream/ur016-universal-package-bindings.md) & [`ur016_universal_package_bindings.sh`](tests/reproducers/ur016_universal_package_bindings.sh). | **Resolved & Verified in `v2.2.116`** (`97704fb6`: `ur016_universal_package_bindings.sh` exits `0`; `noxpy` uses `noxc expand --public-api --json`, `--export-public`, `--specialize`, and binds unmodified `atlas`, `noxen`, and `nova` into `3.15` + `3.15t` wheels). |
 | `UR-017` | Batch I | **Phase 7B (`0.7.0` / `1.0`: Windows Native `.pyd` Linking)** | Self-contained Windows x64 `noxrt` archive/object (`noxrt.lib`) bundling `nox_swap_context`, Zig/LLVM compiler-rt builtins, and `.drectve` system imports so `lld-link` can link `--host-abi --emit-obj` objects into CPython `.pyd` extensions. | **Resolved in `v2.2.116`** (`97704fb6`: `lib/noxrt.lib` wired in [`python/noxpy/build.py`](python/noxpy/build.py) for `win_amd64` `abi3` & `abi3t` `.pyd` wheels). |
 

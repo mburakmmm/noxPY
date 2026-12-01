@@ -327,7 +327,7 @@ def _emit_c_function_adapter(fn: ExportedFunctionIR) -> list[str]:
         lines.append("    if (c_arg_" + str(vi3) + ") { (void)st->host_ops->value_release(ctx, c_arg_" + str(vi3) + "); }")
     lines.append("    if (rc != NOX_HOST_OK) {")
     lines.append("        noxpy_set_exception_from_host(st->host_ops, rc, err);")
-    lines.append("        noxpy_module_ctx_release(st, ctx);")
+    lines.append("        noxpy_module_ctx_release_status(st, ctx, rc);")
     lines.append("        noxpy_module_lease_release(st);")
     lines.append("        return NULL;")
     lines.append("    }")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -182,6 +183,41 @@ def _audit_darwin(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) 
     return exports, py_c_syms, deps
 
 
+def _resolve_linux_max_glibc(
+    plat_tag: str,
+    max_glibc_raw: str,
+    loc: DiagnosticLocation,
+) -> tuple[tuple[int, ...] | None, str]:
+    implied_glibc: tuple[int, ...] | None = None
+    m = re.match(r"^manylinux_(\d+)_(\d+)_", plat_tag.strip())
+    if m:
+        implied_glibc = (int(m.group(1)), int(m.group(2)))
+
+    raw = max_glibc_raw.strip()
+    if not raw:
+        if implied_glibc is not None:
+            return implied_glibc, f"{implied_glibc[0]}.{implied_glibc[1]}"
+        return None, ""
+
+    try:
+        max_glibc = tuple(int(p) for p in raw.split("."))
+    except ValueError as exc:
+        raise NoxPyError(
+            "NPY-E-CONFIG",
+            f"Invalid NOXPY_MAX_GLIBC version specifier: {raw!r}",
+            location=loc,
+        ) from exc
+
+    if implied_glibc is not None and max_glibc > implied_glibc:
+        raise NoxPyError(
+            "NPY-E-CONFIG",
+            f"NOXPY_MAX_GLIBC={raw} exceeds platform tag {plat_tag.strip()} "
+            f"(max {implied_glibc[0]}.{implied_glibc[1]})",
+            location=loc,
+        )
+    return max_glibc, raw
+
+
 def _audit_linux(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) -> tuple[list[str], list[str], list[str]]:
     expected_c = expected_symbol[1:] if expected_symbol.startswith("_PyModExport_") else expected_symbol
     exports = [
@@ -190,17 +226,11 @@ def _audit_linux(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) -
         if line.strip()
     ]
     undefs = []
-    max_glibc_raw = os.environ.get("NOXPY_MAX_GLIBC", "").strip()
-    max_glibc: tuple[int, ...] | None = None
-    if max_glibc_raw:
-        try:
-            max_glibc = tuple(int(p) for p in max_glibc_raw.split("."))
-        except ValueError as exc:
-            raise NoxPyError(
-                "NPY-E-CONFIG",
-                f"Invalid NOXPY_MAX_GLIBC version specifier: {max_glibc_raw!r}",
-                location=loc,
-            ) from exc
+    max_glibc, max_glibc_raw = _resolve_linux_max_glibc(
+        os.environ.get("NOXPY_PLATFORM_TAG", ""),
+        os.environ.get("NOXPY_MAX_GLIBC", ""),
+        loc,
+    )
 
     bad_glibc: list[str] = []
     for line in _run_tool(["nm", "-D", "-u", str(so_path)], loc).splitlines():

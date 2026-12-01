@@ -261,7 +261,7 @@ jobs:
           mkdir -p "$WORK/dist_ml"
           # Stage 1 (host): emit PIC Nox object + C adapter + .pyi stub (noxc binary requires GLIBC_2.36)
           noxc build --backend llvm --host-abi --module-name hello --emit-obj -o "$WORK/hello_nox.o" "$WORK/hello/src/hello.nox"
-          "${{ steps.py_gil.outputs.python-path }}" -c "from pathlib import Path; from noxpy.build import inspect_module_ir; from noxpy.config import load_pyproject; from noxpy.codegen import generate_c_adapter, generate_pyi_stub; p = Path('$WORK/hello'); ir = inspect_module_ir(p, load_pyproject(p / 'pyproject.toml')); Path('$WORK/hello_adapter.c').write_text(generate_c_adapter(ir), encoding='utf-8'); Path('$WORK/hello.pyi').write_text(generate_pyi_stub(ir), encoding='utf-8')"
+          "${{ steps.py_gil.outputs.python-path }}" -c "from pathlib import Path; from noxpy.build import inspect_module_ir; from noxpy.config import load_pyproject; from noxpy.codegen import generate_c_adapter, generate_pyi; p = Path('$WORK/hello'); ir = inspect_module_ir(p, load_pyproject(p / 'pyproject.toml')); Path('$WORK/hello_adapter.c').write_text(generate_c_adapter(ir), encoding='utf-8'); Path('$WORK/hello.pyi').write_text(generate_pyi(ir), encoding='utf-8')"
           printf "{\n  global: PyModExport_hello;\n  local: *;\n};\n" > "$WORK/exports.ver"
           # Stage 2 (quay.io/pypa/manylinux_2_28_x86_64): compile C shim+adapter, link with hello_nox.o + noxrt.o, audit GLIBC<=2.28, package & run
           docker run --rm \

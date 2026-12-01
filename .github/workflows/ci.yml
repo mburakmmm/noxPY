@@ -285,19 +285,7 @@ jobs:
                 -c /src/native/cpython/noxpy_shim.c -o /work/noxpy_shim.o
               gcc -shared -Wl,--gc-sections -Wl,--version-script,/work/exports.ver \
                 -o /work/hello.abi3t.so /work/hello_adapter.o /work/noxpy_shim.o /work/hello_nox.o /nox/lib/noxrt.o -lm -lpthread
-              NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 "$PY315" -c "
-from pathlib import Path
-from noxpy.audit import audit_extension
-from noxpy.build import write_deterministic_wheel
-from noxpy.config import load_pyproject
-cfg = load_pyproject(Path(\"/work/hello/pyproject.toml\"))
-audit_extension(Path(\"/work/hello.abi3t.so\"), \"PyModExport_hello\")
-files = {
-    \"hello.abi3t.so\": (Path(\"/work/hello.abi3t.so\").read_bytes(), 0o755),
-    \"hello.pyi\": (Path(\"/work/hello.pyi\").read_bytes(), 0o644),
-}
-write_deterministic_wheel(Path(\"/work/dist_ml\"), cfg, files, plat_tag=\"manylinux_2_28_x86_64\", summary=\"NoxPy manylinux_2_28 E2E\")
-"
+              NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 "$PY315" -c "from pathlib import Path; from noxpy.audit import audit_extension; from noxpy.build import write_deterministic_wheel; from noxpy.config import load_pyproject; cfg = load_pyproject(Path('/work/hello/pyproject.toml')); audit_extension(Path('/work/hello.abi3t.so'), 'PyModExport_hello'); write_deterministic_wheel(Path('/work/dist_ml'), cfg, {'hello.abi3t.so': (Path('/work/hello.abi3t.so').read_bytes(), 0o755), 'hello.pyi': (Path('/work/hello.pyi').read_bytes(), 0o644)}, plat_tag='manylinux_2_28_x86_64', summary='NoxPy manylinux_2_28 E2E')"
               WHL="$(ls /work/dist_ml/*-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl)"
               auditwheel show "$WHL" | grep -E "manylinux_2_(17|24|27|28)_x86_64"
               for PY in "$PY315" "$PY315T"; do

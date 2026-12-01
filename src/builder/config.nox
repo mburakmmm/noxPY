@@ -108,6 +108,7 @@ def _is_allowed_tool_key(k: str) -> bool:
         or k == "export-select"
         or k == "specialize"
         or k == "strict-export"
+        or k == "publish"
     )
 
 
@@ -392,6 +393,55 @@ def parse_pyproject_toml(raw_toml: str, source_file: str) -> NoxPyProjectConfig:
         if not nox.toml.is_string(noxpy_tbl["python-source"]):
             raise make_error("NPY-E-CONFIG", "[tool.noxpy].python-source must be a relative path string", source_file, 0, 0, "")
         py_src_rel = _validate_safe_relpath(noxpy_tbl["python-source"].s, "python-source", source_file)
+
+    if "publish" in noxpy_tbl:
+        if not nox.toml.is_table(noxpy_tbl["publish"]):
+            raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish] must be a TOML table", source_file, 0, 0, "")
+        pub_tbl: dict[str, TomlValue] = noxpy_tbl["publish"].tbl
+        for pk in pub_tbl:
+            if (
+                pk != "schema-version"
+                and pk != "enabled"
+                and pk != "repository"
+                and pk != "trigger"
+                and pk != "version-source"
+                and pk != "nox-manifest-path"
+                and pk != "require-nox-registry-release"
+                and pk != "required-platforms"
+                and pk != "include-sdist"
+                and pk != "require-attestation"
+            ):
+                raise make_error("NPY-E-CONFIG", "Unknown [tool.noxpy.publish] key: " + pk, source_file, 0, 0, "")
+        if "schema-version" in pub_tbl:
+            if not nox.toml.is_int(pub_tbl["schema-version"]) or pub_tbl["schema-version"].i != 1:
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].schema-version must be 1", source_file, 0, 0, "")
+        if "enabled" in pub_tbl and not nox.toml.is_bool(pub_tbl["enabled"]):
+            raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].enabled must be a boolean", source_file, 0, 0, "")
+        if "repository" in pub_tbl:
+            if not nox.toml.is_string(pub_tbl["repository"]) or (pub_tbl["repository"].s != "pypi" and pub_tbl["repository"].s != "testpypi"):
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].repository must be 'pypi' or 'testpypi'", source_file, 0, 0, "")
+        if "trigger" in pub_tbl:
+            if not nox.toml.is_string(pub_tbl["trigger"]) or (pub_tbl["trigger"].s != "release-tag" and pub_tbl["trigger"].s != "manual"):
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].trigger must be 'release-tag' or 'manual'", source_file, 0, 0, "")
+        if "version-source" in pub_tbl:
+            if not nox.toml.is_string(pub_tbl["version-source"]) or (pub_tbl["version-source"].s != "nox-manifest" and pub_tbl["version-source"].s != "pyproject"):
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].version-source must be 'nox-manifest' or 'pyproject'", source_file, 0, 0, "")
+        if "nox-manifest-path" in pub_tbl:
+            if not nox.toml.is_string(pub_tbl["nox-manifest-path"]):
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].nox-manifest-path must be a string", source_file, 0, 0, "")
+            _ = _validate_safe_relpath(pub_tbl["nox-manifest-path"].s, "publish.nox-manifest-path", source_file)
+        if "require-nox-registry-release" in pub_tbl and not nox.toml.is_bool(pub_tbl["require-nox-registry-release"]):
+            raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].require-nox-registry-release must be a boolean", source_file, 0, 0, "")
+        if "include-sdist" in pub_tbl and not nox.toml.is_bool(pub_tbl["include-sdist"]):
+            raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].include-sdist must be a boolean", source_file, 0, 0, "")
+        if "require-attestation" in pub_tbl and not nox.toml.is_bool(pub_tbl["require-attestation"]):
+            raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].require-attestation must be a boolean", source_file, 0, 0, "")
+        if "required-platforms" in pub_tbl:
+            if not nox.toml.is_array(pub_tbl["required-platforms"]) or len(pub_tbl["required-platforms"].arr) == 0:
+                raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].required-platforms must be a non-empty list", source_file, 0, 0, "")
+            for rp in pub_tbl["required-platforms"].arr:
+                if not nox.toml.is_string(rp) or nox.strings.trim(rp.s) == "":
+                    raise make_error("NPY-E-CONFIG", "[tool.noxpy.publish].required-platforms entries must be non-empty strings", source_file, 0, 0, "")
 
     return NoxPyProjectConfig(
         dist_name,

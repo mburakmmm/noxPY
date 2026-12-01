@@ -86,6 +86,7 @@ NOXPY_REQUIRE_NATIVE=1 python3.15 -m unittest tests/stress/test_phase7a_soak.py 
 - [`TODO.md`](TODO.md) — Phased implementation checklist (Phases 0–7).
 - [`UPSTREAM_REQUIREMENTS.md`](UPSTREAM_REQUIREMENTS.md) — Upstream `nox-lang` contract matrix (`UR-001`–`UR-017`) with [`tests/reproducers/`](tests/reproducers/).
 - [`docs/RELEASE.md`](docs/RELEASE.md) — Release runbook, immutable artifact pipeline, and OIDC publishing.
+- [`docs/PUBLISHING.md`](docs/PUBLISHING.md) — Downstream library publishing (`noxpy publish`, `noxpy init --ci github --publish`, `[tool.noxpy.publish]`).
 - [`docs/adr/`](docs/adr/) & [`docs/evidence/`](docs/evidence/) — Architectural Decision Records and recorded verification evidence.
 - [`native/`](native/) — Audited CPython 3.15 `abi3t` C shim (`noxpy_shim.c`, `noxpy_abi.h`) and `nox_host.h`.
 - [`src/`](src/) & [`python/noxpy/`](python/noxpy/) — Nox core, Binding IR, `.pyi`/C codegen, PEP 517/660 backend, PE32+/ELF/Mach-O auditors, `pkg_bridge`, and optional `numpy_adapter` / `arrow_adapter`.

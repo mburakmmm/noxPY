@@ -17,6 +17,7 @@ from .build import (
     inspect_module_ir,
     scaffold_project,
 )
+from .ci_templates import generate_github_publish_workflow
 from .codegen import generate_c_adapter, generate_pyi
 from .config import load_pyproject
 from .doctor import collect_doctor_report
@@ -24,6 +25,7 @@ from .errors import NoxPyError
 from .ir import parse_upstream_metadata_json
 from .lockfile import compute_lock_digest
 from .pkg_bridge import generate_package_wrapper, inspect_nox_package
+from .publish import run_publish
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -188,6 +190,23 @@ def _cmd_new(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    if args.ci:
+        if args.ci != "github":
+            raise NoxPyError("NPY-E-CONFIG", f"Unsupported CI provider {args.ci!r}; expected 'github'")
+        if not args.publish:
+            raise NoxPyError("NPY-E-CONFIG", "--ci github requires --publish pypi or --publish testpypi")
+        res = generate_github_publish_workflow(
+            args.project,
+            repository=args.publish,
+            dry_run=bool(args.dry_run),
+            force=bool(args.force),
+        )
+        if args.json:
+            sys.stdout.write(json.dumps(res, indent=2) + "\n")
+        else:
+            print(f"{res['status']}: {res['output_path']} ({res['repository']})")
+        return 0
+
     if args.from_nox_package:
         mods = [m for m in (args.modules or "").split(",") if m.strip()] or None
         sel = [s for s in (args.select or "").split(",") if s.strip()] or None
@@ -231,6 +250,35 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps({"status": "ok", "removed": removed}, indent=2) + "\n")
     else:
         print(f"Cleaned: {', '.join(removed) if removed else '(nothing to remove)'}")
+    return 0
+
+
+def _cmd_publish(args: argparse.Namespace) -> int:
+    if args.pypi and args.testpypi:
+        raise NoxPyError("NPY-E-CONFIG", "--pypi and --testpypi are mutually exclusive")
+    if not args.pypi and not args.testpypi:
+        raise NoxPyError("NPY-E-CONFIG", "Specify either --pypi or --testpypi")
+    if args.dry_run and args.confirm:
+        raise NoxPyError("NPY-E-CONFIG", "--dry-run and --confirm are mutually exclusive")
+    target = "testpypi" if args.testpypi else "pypi"
+    is_dry = not bool(args.confirm)
+    res = run_publish(
+        args.project,
+        repository=target,
+        dist_dir=args.dist_dir,
+        manifest_path=args.manifest,
+        dry_run=is_dry,
+        confirm=bool(args.confirm),
+        tool=args.tool,
+        expected_commit=args.commit,
+        expected_tag=args.tag,
+    )
+    if args.json:
+        sys.stdout.write(json.dumps(res, indent=2) + "\n")
+    else:
+        print(f"{res['mode']} [{res['target']}] {res['distribution']}=={res['version']} -> {res['state']}")
+    if res["state"] in ("failed", "partial", "unknown"):
+        return 1
     return 0
 
 
@@ -298,8 +346,26 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--multi-module", action="store_true", help="Emit Python submodule namespace (<pkg>._native + python/<pkg>/<mod>.py).")
     p_init.add_argument("--no-classes", action="store_true", help="Skip generating wrappers for non-generic public classes.")
     p_init.add_argument("--fetch", action="store_true", help="Run `noxc fetch` to generate nox.lock.")
+    p_init.add_argument("--ci", help="Generate CI workflow template (e.g. 'github').")
+    p_init.add_argument("--publish", choices=["pypi", "testpypi"], help="Target registry for --ci workflow generation.")
+    p_init.add_argument("--dry-run", action="store_true", help="Preview generated CI workflow without writing.")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing generated CI workflow.")
     p_init.add_argument("--json", action="store_true")
     p_init.set_defaults(func=_cmd_init)
+
+    p_pub = sub.add_parser("publish", help="Verify and optionally upload audited downstream packages to PyPI/TestPyPI.")
+    p_pub.add_argument("project", nargs="?", default=".")
+    p_pub.add_argument("--pypi", action="store_true", help="Target production PyPI.")
+    p_pub.add_argument("--testpypi", action="store_true", help="Target staging TestPyPI.")
+    p_pub.add_argument("--dist-dir", help="Directory containing built wheels/sdist.")
+    p_pub.add_argument("--manifest", help="Path to downstream noxpy-release.json manifest.")
+    p_pub.add_argument("--dry-run", action="store_true", help="Verify manifest and print plan without uploading (default).")
+    p_pub.add_argument("--confirm", action="store_true", help="Authorize upload of verified artifacts.")
+    p_pub.add_argument("--tool", default="auto", choices=["auto", "uv", "twine"], help="Upload CLI adapter.")
+    p_pub.add_argument("--commit", help="Expected immutable 40-hex source commit SHA.")
+    p_pub.add_argument("--tag", help="Expected release tag (e.g. v1.3.0).")
+    p_pub.add_argument("--json", action="store_true")
+    p_pub.set_defaults(func=_cmd_publish)
 
     p_clean = sub.add_parser("clean", help="Remove project-owned .noxpy-cache, build, and dist.")
     p_clean.add_argument("project", nargs="?", default=".")

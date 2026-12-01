@@ -171,6 +171,66 @@ mystery = 123
                 load_pyproject(p)
             self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
 
+    def test_publish_config_valid_and_negative_cases(self) -> None:
+        from noxpy.config import normalize_pep440
+
+        self.assertEqual(normalize_pep440("v1.2.0a1"), "1.2.0a1")
+        self.assertEqual(normalize_pep440("1.0.0rc2"), "1.0.0rc2")
+        with self.assertRaises(NoxPyError):
+            normalize_pep440("not-a-version")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "nox.json").write_text('{"name": "demo", "version": "1.3.0"}\n', encoding="utf-8")
+            p = _write_toml(
+                root,
+                """
+[project]
+name = "noxpy-demo"
+version = "1.3.0"
+requires-python = ">=3.15"
+
+[tool.noxpy]
+module-name = "demo"
+source = "src/lib.nox"
+
+[tool.noxpy.publish]
+schema-version = 1
+enabled = true
+repository = "testpypi"
+trigger = "release-tag"
+version-source = "nox-manifest"
+nox-manifest-path = "nox.json"
+require-nox-registry-release = true
+required-platforms = ["macos-arm64", "linux-x86_64", "windows-x86_64"]
+include-sdist = true
+require-attestation = true
+""",
+            )
+            cfg = load_pyproject(p)
+            self.assertTrue(cfg.publish.enabled)
+            self.assertEqual(cfg.publish.repository, "testpypi")
+            self.assertEqual(cfg.publish.nox_manifest_path, "nox.json")
+
+            for bad_snippet in [
+                'unknown-field = 1\n',
+                'repository = "custom"\n',
+                'repository = "pypi-AgEIcHlwaS5vcmc"\n',
+                'nox-manifest-path = "../nox.json"\n',
+                'required-platforms = ["macos-arm64", "macos-arm64"]\n',
+                'schema-version = 2\n',
+            ]:
+                bad_p = root / "bad_pub.toml"
+                bad_p.write_text(
+                    f'[project]\nname = "noxpy-demo"\nversion = "1.3.0"\nrequires-python = ">=3.15"\n'
+                    f'[tool.noxpy]\nmodule-name = "demo"\nsource = "src/lib.nox"\n'
+                    f'[tool.noxpy.publish]\n{bad_snippet}',
+                    encoding="utf-8",
+                )
+                with self.assertRaises(NoxPyError) as ctx:
+                    load_pyproject(bad_p)
+                self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
+
 
 if __name__ == "__main__":
     unittest.main()

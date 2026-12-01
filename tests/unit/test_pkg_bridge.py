@@ -185,18 +185,41 @@ class Box[T]:
             self.assertTrue((out / "src" / "lib.nox").is_file())
 
     def test_noxc_failure_fails_fast_instead_of_silent_regex_fallback(self) -> None:
-        from noxpy.pkg_bridge import _find_noxc_optional
+        from unittest.mock import patch
 
-        if _find_noxc_optional() is None:
-            self.skipTest("requires noxc on PATH or ~/.nox-lang/bin/noxc")
         with tempfile.TemporaryDirectory(prefix="noxpy-bridge-err-") as td:
             pkg = Path(td) / "brokenpkg"
             (pkg / "src").mkdir(parents=True)
             (pkg / "nox.json").write_text('{"name": "brokenpkg", "version": "0.1.0"}\n', encoding="utf-8")
-            (pkg / "src" / "broken.nox").write_text("def broken( -> int:\n    return 1\n", encoding="utf-8")
-            with self.assertRaises(NoxPyError) as ctx:
-                inspect_nox_package(pkg, modules=["broken"])
-            self.assertEqual(ctx.exception.code, "NPY-E-CODEGEN")
+            (pkg / "src" / "broken.nox").write_text("def ok(x: int) -> int:\n    return x\n", encoding="utf-8")
+
+            fail_res = subprocess.CompletedProcess(["noxc"], 1, stdout="", stderr="error: syntax error")
+            with (
+                patch("noxpy.pkg_bridge._find_noxc_optional", return_value="noxc"),
+                patch("noxpy.pkg_bridge.subprocess.run", return_value=fail_res),
+            ):
+                with self.assertRaises(NoxPyError) as ctx:
+                    inspect_nox_package(pkg, modules=["broken"])
+                self.assertEqual(ctx.exception.code, "NPY-E-CODEGEN")
+
+            bad_json_res = subprocess.CompletedProcess(["noxc"], 0, stdout="{not-json", stderr="")
+            with (
+                patch("noxpy.pkg_bridge._find_noxc_optional", return_value="noxc"),
+                patch("noxpy.pkg_bridge.subprocess.run", return_value=bad_json_res),
+            ):
+                with self.assertRaises(NoxPyError) as ctx2:
+                    inspect_nox_package(pkg, modules=["broken"])
+                self.assertEqual(ctx2.exception.code, "NPY-E-CODEGEN")
+
+            legacy_res = subprocess.CompletedProcess(
+                ["noxc"], 1, stdout="", stderr="error: unknown flag: --public-api"
+            )
+            with (
+                patch("noxpy.pkg_bridge._find_noxc_optional", return_value="noxc"),
+                patch("noxpy.pkg_bridge.subprocess.run", return_value=legacy_res),
+            ):
+                rep = inspect_nox_package(pkg, modules=["broken"])
+                self.assertEqual(rep["discovery_backend"], "regex_fallback")
 
 
 if __name__ == "__main__":

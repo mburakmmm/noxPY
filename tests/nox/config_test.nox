@@ -102,4 +102,22 @@ _expect_cfg_err(
     "invalid specialize rejected",
 )
 
+pub_ok: NoxPyProjectConfig = parse_pyproject_toml(
+    '[project]\nname = "a"\nversion = "0.1.0"\nrequires-python = ">=3.15"\n\n[tool.noxpy]\nmodule-name = "a"\nsource = "a.nox"\n\n[tool.noxpy.publish]\nschema-version = 1\nenabled = true\nrepository = "testpypi"\n',
+    "pyproject.toml",
+)
+assert pub_ok.module_name == "a", "publish config parsed"
+
+_expect_cfg_err(
+    '[project]\nname = "a"\nversion = "0.1.0"\nrequires-python = ">=3.15"\n\n[tool.noxpy]\nmodule-name = "a"\nsource = "a.nox"\n\n[tool.noxpy.publish]\nunknown_pub = true\n',
+    "NPY-E-CONFIG",
+    "unknown publish key rejected",
+)
+
+_expect_cfg_err(
+    '[project]\nname = "a"\nversion = "0.1.0"\nrequires-python = ">=3.15"\n\n[tool.noxpy]\nmodule-name = "a"\nsource = "a.nox"\n\n[tool.noxpy.publish]\nrepository = "custom"\n',
+    "NPY-E-CONFIG",
+    "invalid publish repository rejected",
+)
+
 print("config_test passed")

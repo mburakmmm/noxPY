@@ -27,8 +27,96 @@ ALLOWED_TOOL_KEYS = frozenset(
         "export-select",
         "specialize",
         "strict-export",
+        "publish",
     }
 )
+
+ALLOWED_PUBLISH_KEYS = frozenset(
+    {
+        "schema-version",
+        "enabled",
+        "repository",
+        "trigger",
+        "version-source",
+        "nox-manifest-path",
+        "require-nox-registry-release",
+        "required-platforms",
+        "include-sdist",
+        "require-attestation",
+    }
+)
+ALLOWED_PUBLISH_REPOSITORIES = frozenset({"pypi", "testpypi"})
+ALLOWED_PUBLISH_TRIGGERS = frozenset({"release-tag", "manual"})
+ALLOWED_PUBLISH_VERSION_SOURCES = frozenset({"nox-manifest", "pyproject"})
+ALLOWED_PUBLISH_PLATFORMS = frozenset(
+    {"macos-arm64", "linux-x86_64", "windows-x86_64", "linux-aarch64", "macos-x86_64"}
+)
+DEFAULT_PUBLISH_PLATFORMS = ("macos-arm64", "linux-x86_64", "windows-x86_64")
+
+# Full PEP 440 canonical grammar (without local version `+...` for public registry publishing).
+PEP440_RE = re.compile(
+    r"^\s*v?(?:(?P<epoch>\d+)!)?"
+    r"(?P<release>\d+(?:\.\d+)*)"
+    r"(?P<pre>[-_.]?(?P<pre_l>a|alpha|b|beta|rc|c|pre|preview)[-_.]?(?P<pre_n>\d+)?)?"
+    r"(?P<post>(?:\.post|[-_.]?post|[-_.]?rev|[-_.]?r)[-_.]?(?P<post_n>\d+)?|-(?P<post_n2>\d+))?"
+    r"(?P<dev>[-_.]?dev[-_.]?(?P<dev_n>\d+)?)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def normalize_pep440(raw: str, loc: DiagnosticLocation | None = None) -> str:
+    """Parse and canonicalize a PEP 440 version string (rejects invalid or local versions)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise NoxPyError("NPY-E-CONFIG", f"Invalid PEP 440 version: {raw!r}", location=loc)
+    m = PEP440_RE.match(raw)
+    if not m:
+        raise NoxPyError("NPY-E-CONFIG", f"Invalid PEP 440 version: {raw!r}", location=loc)
+
+    parts: list[str] = []
+    epoch = int(m.group("epoch") or 0)
+    if epoch > 0:
+        parts.append(f"{epoch}!")
+    rel = ".".join(str(int(seg)) for seg in m.group("release").split("."))
+    parts.append(rel)
+
+    pre_l = m.group("pre_l")
+    if pre_l is not None:
+        pre_map = {
+            "a": "a",
+            "alpha": "a",
+            "b": "b",
+            "beta": "b",
+            "c": "rc",
+            "rc": "rc",
+            "pre": "rc",
+            "preview": "rc",
+        }
+        pre_n = int(m.group("pre_n") or 0)
+        parts.append(f"{pre_map[pre_l.lower()]}{pre_n}")
+
+    if m.group("post") is not None:
+        post_n = int(m.group("post_n") or m.group("post_n2") or 0)
+        parts.append(f".post{post_n}")
+
+    if m.group("dev") is not None:
+        dev_n = int(m.group("dev_n") or 0)
+        parts.append(f".dev{dev_n}")
+
+    return "".join(parts)
+
+
+@dataclass(frozen=True)
+class PublishConfig:
+    schema_version: int = 1
+    enabled: bool = False
+    repository: str = "pypi"
+    trigger: str = "release-tag"
+    version_source: str = "nox-manifest"
+    nox_manifest_path: str | None = None
+    require_nox_registry_release: bool = True
+    required_platforms: tuple[str, ...] = DEFAULT_PUBLISH_PLATFORMS
+    include_sdist: bool = True
+    require_attestation: bool = True
 
 
 @dataclass(frozen=True)
@@ -52,6 +140,7 @@ class NoxPyProjectConfig:
     export_select: tuple[str, ...] = ()
     specialize: tuple[str, ...] = ()
     strict_export: bool = False
+    publish: PublishConfig = PublishConfig()
 
 
 def _parse_requires_python_floor(spec: str, loc: DiagnosticLocation) -> tuple[int, int]:
@@ -260,6 +349,136 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
         else None
     )
 
+    pub_raw = noxpy_tbl.get("publish")
+    publish_cfg = PublishConfig()
+    if pub_raw is not None:
+        if not isinstance(pub_raw, dict):
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.publish] must be a TOML table", location=loc)
+        unknown_pub = sorted(set(pub_raw.keys()) - ALLOWED_PUBLISH_KEYS)
+        if unknown_pub:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"Unknown [tool.noxpy.publish] keys: {', '.join(unknown_pub)}",
+                location=loc,
+            )
+        normalize_pep440(version.strip(), loc)
+
+        def _reject_cred(val: str, fld: str) -> None:
+            low_v = val.lower()
+            if (
+                "pypi-" in low_v
+                or "token=" in low_v
+                or "password=" in low_v
+                or ("://" in low_v and "@" in low_v.split("://", 1)[1].split("/", 1)[0])
+            ):
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"[tool.noxpy.publish].{fld} must never contain credentials or tokens",
+                    location=loc,
+                )
+
+        sv = pub_raw.get("schema-version", 1)
+        if isinstance(sv, bool) or not isinstance(sv, int) or sv != 1:
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.publish].schema-version must be 1", location=loc)
+
+        enabled = pub_raw.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.publish].enabled must be a boolean", location=loc)
+
+        repo = pub_raw.get("repository", "pypi")
+        if not isinstance(repo, str) or repo.strip() not in ALLOWED_PUBLISH_REPOSITORIES:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"[tool.noxpy.publish].repository must be 'pypi' or 'testpypi', got {repo!r}",
+                location=loc,
+            )
+        repo = repo.strip()
+        _reject_cred(repo, "repository")
+
+        trigger = pub_raw.get("trigger", "release-tag")
+        if not isinstance(trigger, str) or trigger.strip() not in ALLOWED_PUBLISH_TRIGGERS:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"[tool.noxpy.publish].trigger must be 'release-tag' or 'manual', got {trigger!r}",
+                location=loc,
+            )
+        trigger = trigger.strip()
+
+        ver_src = pub_raw.get("version-source", "nox-manifest")
+        if not isinstance(ver_src, str) or ver_src.strip() not in ALLOWED_PUBLISH_VERSION_SOURCES:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"[tool.noxpy.publish].version-source must be 'nox-manifest' or 'pyproject', got {ver_src!r}",
+                location=loc,
+            )
+        ver_src = ver_src.strip()
+
+        manifest_rel: str | None = None
+        if "nox-manifest-path" in pub_raw:
+            raw_mp = pub_raw["nox-manifest-path"]
+            resolved_mp = _resolve_safe_relpath(project_root, raw_mp, "publish.nox-manifest-path", loc)
+            manifest_rel = resolved_mp.relative_to(project_root.resolve()).as_posix()
+            _reject_cred(manifest_rel, "nox-manifest-path")
+
+        req_reg = pub_raw.get("require-nox-registry-release", True)
+        if not isinstance(req_reg, bool):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.publish].require-nox-registry-release must be a boolean",
+                location=loc,
+            )
+
+        req_plats_raw = pub_raw.get("required-platforms", list(DEFAULT_PUBLISH_PLATFORMS))
+        if (
+            not isinstance(req_plats_raw, list)
+            or not req_plats_raw
+            or not all(isinstance(p, str) and p.strip() for p in req_plats_raw)
+        ):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.publish].required-platforms must be a non-empty list of platform strings",
+                location=loc,
+            )
+        req_plats = tuple(p.strip() for p in req_plats_raw)
+        if len(set(req_plats)) != len(req_plats):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.publish].required-platforms must not contain duplicates",
+                location=loc,
+            )
+        bad_plats = [p for p in req_plats if p not in ALLOWED_PUBLISH_PLATFORMS]
+        if bad_plats:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"Unsupported [tool.noxpy.publish].required-platforms: {bad_plats}",
+                location=loc,
+            )
+
+        inc_sdist = pub_raw.get("include-sdist", True)
+        if not isinstance(inc_sdist, bool):
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.publish].include-sdist must be a boolean", location=loc)
+
+        req_att = pub_raw.get("require-attestation", True)
+        if not isinstance(req_att, bool):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.publish].require-attestation must be a boolean",
+                location=loc,
+            )
+
+        publish_cfg = PublishConfig(
+            schema_version=1,
+            enabled=enabled,
+            repository=repo,
+            trigger=trigger,
+            version_source=ver_src,
+            nox_manifest_path=manifest_rel,
+            require_nox_registry_release=req_reg,
+            required_platforms=req_plats,
+            include_sdist=inc_sdist,
+            require_attestation=req_att,
+        )
+
     return NoxPyProjectConfig(
         project_root=project_root,
         distribution_name=dist_name,
@@ -280,4 +499,5 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
         export_select=export_select,
         specialize=specialize,
         strict_export=strict_export,
+        publish=publish_cfg,
     )

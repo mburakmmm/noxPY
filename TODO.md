@@ -136,6 +136,19 @@
 - [x] Integrate `nox-lang v2.2.132` (`UR-015` Host OOM barrier + poisoned-context eviction via `noxpy_module_ctx_release_status`, `ur015_recoverable_overflow.sh`), Windows `Py_GIL_DISABLED` ABI/cache-key isolation, and strict `manylinux` GLIBC audit + real `quay.io/pypa/manylinux_2_28_x86_64` container CI verification.
 - [x] Complete `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `UPSTREAM_REQUIREMENTS.md`, `docs/evidence/phase7b-2026-11-30.md`, and `docs/evidence/phase7c-2026-12-01.md`.
 - [x] Run full Section 19 CI pipeline (`hygiene-and-workflows`, `python-unit-and-codegen`, `native-abi3t-shim-dual-mode`, `native-nox-end-to-end` incl. `UR-015` + `UR-016` + pinned `atlas`/`noxen`/`nova` + `manylinux_2_28` container + UBSan + soak, and `windows-nox-native-e2e` with real `noxrt.lib` `.pyd` wheels on `3.15` & `3.15t`).
+
+---
+
+## Phase 7D — Automated Publishing & Ecosystem Distribution (`PHASE_7C_PUBLISHING_AND_ECOSYSTEM_DISTRIBUTION.md`)
+- [x] **7D.0:** Revalidate baseline on `noxc 2.2.132`, author [`ADR-0010`](docs/adr/0010-downstream-publishing-distribution.md), and add Phase 7D checklist without weakening existing 1.0 gates.
+- [x] **7D.1:** Implement closed `[tool.noxpy.publish]` schema v1 + PEP 440 parity across [`python/noxpy/config.py`](python/noxpy/config.py) & [`src/builder/config.nox`](src/builder/config.nox) with positive/negative unit & Nox tests.
+- [x] **7D.2:** Implement [`python/noxpy/release_manifest.py`](python/noxpy/release_manifest.py) (`noxpy-release.json` v1) & [`python/noxpy/publish.py`](python/noxpy/publish.py) (`noxpy publish --pypi|--testpypi --dry-run|--confirm` + Nox Registry provenance verification + mocked upload/conflict/partial/timeout recovery).
+- [x] **7D.3:** Implement [`python/noxpy/ci_templates.py`](python/noxpy/ci_templates.py) (`noxpy init --ci github --publish pypi|testpypi [--dry-run] [--force]`) generating SHA-pinned least-privilege 8-job release workflows.
+- [x] **7D.4:** Add full unit & real-wheel packaging tests ([`tests/unit/test_publish.py`](tests/unit/test_publish.py), [`tests/unit/test_ci_templates.py`](tests/unit/test_ci_templates.py), [`tests/packaging/test_phase7d_publishing_pipeline.py`](tests/packaging/test_phase7d_publishing_pipeline.py)).
+- [x] **7D.5:** Document downstream publishing in [`docs/PUBLISHING.md`](docs/PUBLISHING.md), update `README.md` / `CHANGELOG.md`, archive [`docs/evidence/phase7d-2026-12-01.md`](docs/evidence/phase7d-2026-12-01.md), and verify locally (no live PyPI upload without maintainer authorization).
+
+---
+
 - [ ] Maintainer release tag sign-off (`v0.7.0a1` / `v1.0.0`):
   - [ ] Bump `[project].version` in `pyproject.toml`, `__version__` in `python/noxpy/__init__.py`, and promote `## [Unreleased]` in `CHANGELOG.md` for chosen release tag.
   - [ ] Tag and publish via `.github/workflows/release.yml` (OIDC PyPI + GitHub Release provenance).

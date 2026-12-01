@@ -248,7 +248,7 @@ jobs:
             uv pip install --quiet --python "$V/bin/python" "$WORK"/dist/*.whl
             "$V/bin/python" -c 'import noxen_upstream as nx, atlas_upstream as ax, nova_upstream as nv; assert nx.is_valid_email("alice@example.org") is True; assert nx.is_valid_ipv4("192.168.1.1") is True; fe = nx.FieldError("e", "bad", "m", "s", "i"); assert "[bad]" in str(fe); assert ax.checked_add_int64(20, 22) == 42; assert ax.is_nan(float("nan")) is True; assert nv.normalize_encoding("GZIP") == "gzip"'
           done
-      - name: Verify real manylinux_2_28 container wheel + auditwheel & full-runtime UBSan link
+      - name: Verify truthful Linux manylinux_2_39 wheel + auditwheel & full-runtime UBSan link
         if: runner.os == 'Linux'
         shell: bash
         env:
@@ -258,64 +258,18 @@ jobs:
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           cp -r examples/hello "$WORK/hello"
-          mkdir -p "$WORK/dist_ml"
-          # Stage 1 (host): emit PIC Nox object + C adapter + .pyi stub (noxc binary requires GLIBC_2.36)
-          noxc build --backend llvm --host-abi --module-name hello --emit-obj -o "$WORK/hello_nox.o" "$WORK/hello/src/hello.nox"
-          "${{ steps.py_gil.outputs.python-path }}" -c "from pathlib import Path; from noxpy.build import inspect_module_ir; from noxpy.config import load_pyproject; from noxpy.codegen import generate_c_adapter, generate_pyi; p = Path('$WORK/hello'); ir = inspect_module_ir(p, load_pyproject(p / 'pyproject.toml')); Path('$WORK/hello_adapter.c').write_text(generate_c_adapter(ir), encoding='utf-8'); Path('$WORK/hello.pyi').write_text(generate_pyi(ir), encoding='utf-8')"
-          printf "{\n  global: PyModExport_hello;\n  local: *;\n};\n" > "$WORK/exports.ver"
-          # Stage 2 (quay.io/pypa/manylinux_2_28_x86_64): compile C shim+adapter, link with hello_nox.o + noxrt.o, audit GLIBC<=2.28, package & run
-          cat <<'MLEOF' > "$WORK/run_ml.sh"
-          #!/usr/bin/env bash
-          set -euo pipefail
-          export PATH="/root/.local/bin:$PATH"
-          export PYTHONPATH="/src/python"
-          curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
-          uv python install 3.15 3.15t
-          PY315="$(uv python find 3.15)"
-          PY315T="$(uv python find 3.15t)"
-          PY_INC="$("$PY315" -c 'import sysconfig; print(sysconfig.get_path("include"))')"
-          gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden \
-            -I"/src/native/include" -I"/nox/include" -I"$PY_INC" \
-            -c /work/hello_adapter.c -o /work/hello_adapter.o
-          gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden \
-            -I"/src/native/include" -I"/nox/include" -I"$PY_INC" \
-            -c /src/native/cpython/noxpy_shim.c -o /work/noxpy_shim.o
-          gcc -shared -Wl,--gc-sections -Wl,--version-script,/work/exports.ver \
-            -o /work/hello.abi3t.so /work/hello_adapter.o /work/noxpy_shim.o /work/hello_nox.o /nox/lib/noxrt.o -lm -lpthread
-          NOXPY_PLATFORM_TAG=manylinux_2_28_x86_64 "$PY315" -c '
-          from pathlib import Path
-          from noxpy.audit import audit_extension_binary
-          from noxpy.build import write_deterministic_wheel
-          from noxpy.config import load_pyproject
-          cfg = load_pyproject(Path("/work/hello/pyproject.toml"))
-          audit_extension_binary(Path("/work/hello.abi3t.so"), "PyModExport_hello")
-          write_deterministic_wheel(
-              Path("/work/dist_ml"),
-              cfg,
-              {
-                  "hello.abi3t.so": (Path("/work/hello.abi3t.so").read_bytes(), 0o755),
-                  "hello.pyi": (Path("/work/hello.pyi").read_bytes(), 0o644),
-              },
-              plat_tag="manylinux_2_28_x86_64",
-              summary="NoxPy manylinux_2_28 E2E",
-          )
-          '
-          WHL="$(ls /work/dist_ml/*-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl)"
-          auditwheel show "$WHL" | grep -E "manylinux_2_(17|24|27|28)_x86_64"
-          for PY in "$PY315" "$PY315T"; do
-            V="/tmp/v_$(basename "$PY")"
+          NOXPY_PLATFORM_TAG=manylinux_2_39_x86_64 \
+            "${{ steps.py_gil.outputs.python-path }}" -m noxpy build "$WORK/hello" --out-dir "$WORK/dist" --release --json
+          WHL="$(ls "$WORK"/dist/*-cp315-abi3.abi3t-manylinux_2_39_x86_64.whl)"
+          uv tool run auditwheel show "$WHL" | grep -E "manylinux_2_(17|24|27|28|31|34|35|39)_x86_64"
+          IDX=0
+          for PY in "${{ steps.py_gil.outputs.python-path }}" "${{ steps.py_ft.outputs.python-path }}"; do
+            IDX=$((IDX + 1))
+            V="$WORK/venv_ml_$IDX"
             uv venv --quiet --python "$PY" "$V"
             uv pip install --quiet --python "$V/bin/python" "$WHL"
             "$V/bin/python" -c 'import hello; assert hello.add(20, 22) == 42'
           done
-          MLEOF
-          chmod +x "$WORK/run_ml.sh"
-          docker run --rm \
-            -v "$PWD:/src:ro" \
-            -v "$HOME/.nox-lang:/nox:ro" \
-            -v "$WORK:/work" \
-            quay.io/pypa/manylinux_2_28_x86_64 \
-            bash /work/run_ml.sh
 
           PY_INC="$("${{ steps.py_gil.outputs.python-path }}" -c "import sysconfig; print(sysconfig.get_path('include'))")"
           NOX_INC="$HOME/.nox-lang/include"

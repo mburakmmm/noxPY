@@ -47,7 +47,11 @@ python -m noxpy init --ci github --publish pypi
 2. In GitHub Repository Settings -> **Environments**, create `testpypi` and `pypi` with required reviewers and branch/tag protection (`v*`).
 3. Never store long-lived PyPI tokens in `pyproject.toml` or repository variables.
 
-## 4. Nox Registry Provenance Limitation
+## 4. Linux `manylinux` Baseline (`UR-018`)
+
+`noxpy.audit` automatically enforces that the compiled `.abi3t.so` does not exceed the GLIBC version implied by `NOXPY_PLATFORM_TAG`. Currently, `nox-lang v2.2.132` `linux-x64` release artifacts are built against `glibc 2.39` (`noxrt.o` references `arc4random_buf` from `glibc 2.36`), so NoxPy truthfully targets and verifies **`manylinux_2_39_x86_64`** until [`UR-018`](../UPSTREAM_REQUIREMENTS.md) (`-Dtarget=x86_64-linux-gnu.2.28`) is resolved upstream.
+
+## 5. Nox Registry Provenance Limitation
 
 `https://noxpkg.noxlang.com/index.json` (`PackageEntry`) currently exposes `name`, `repo`, and `version` only — not an immutable commit SHA or tarball digest. Therefore, NoxPy rejects bare `(name, version)` index presence as insufficient provenance and requires either an `explicit_receipt` or `index_plus_git_tag` proof binding `(package, repo, tag, 40-hex commit)`.
 

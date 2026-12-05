@@ -245,15 +245,114 @@ def _find_python_abi3t_include() -> Path:
     return inc_p
 
 
-def format_metadata_text(cfg: NoxPyProjectConfig, *, summary: str | None = None) -> str:
+def _readme_content_type(path: str, explicit: str | None = None) -> str:
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    suffix = Path(path).suffix.lower()
+    if suffix in {".md", ".markdown"}:
+        return "text/markdown"
+    if suffix == ".rst":
+        return "text/x-rst"
+    return "text/plain"
+
+
+def _emit_people_headers(lines: list[str], raw_people: object, role: str) -> None:
+    if not isinstance(raw_people, list):
+        return
+    names_only: list[str] = []
+    with_emails: list[str] = []
+    for entry in raw_people:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        email = str(entry.get("email") or "").strip()
+        if email and name:
+            with_emails.append(f"{name} <{email}>")
+        elif email:
+            with_emails.append(email)
+        elif name:
+            names_only.append(name)
+    if names_only:
+        lines.append(f"{role}: {', '.join(names_only)}")
+    if with_emails:
+        lines.append(f"{role}-email: {', '.join(with_emails)}")
+
+
+def format_metadata_text(
+    cfg: NoxPyProjectConfig,
+    *,
+    summary: str | None = None,
+    project_meta: dict[str, object] | None = None,
+    project_dir: Path | None = None,
+) -> str:
+    meta = project_meta if isinstance(project_meta, dict) else {}
     lines = [
         "Metadata-Version: 2.1",
         f"Name: {cfg.distribution_name}",
         f"Version: {cfg.version}",
     ]
-    if summary:
-        lines.append(f"Summary: {summary}")
+    raw_summary = summary if summary is not None else meta.get("description")
+    if isinstance(raw_summary, str) and raw_summary.strip():
+        clean_summary = " ".join(raw_summary.strip().splitlines())
+        lines.append(f"Summary: {clean_summary}")
+
+    urls = meta.get("urls")
+    if isinstance(urls, dict):
+        for label, url in urls.items():
+            if isinstance(label, str) and isinstance(url, str) and label.strip() and url.strip():
+                lines.append(f"Project-URL: {label.strip()}, {url.strip()}")
+
+    _emit_people_headers(lines, meta.get("authors"), "Author")
+    _emit_people_headers(lines, meta.get("maintainers"), "Maintainer")
+
+    lic = meta.get("license")
+    if isinstance(lic, str) and lic.strip():
+        lines.append(f"License: {lic.strip()}")
+    elif isinstance(lic, dict) and isinstance(lic.get("text"), str) and lic["text"].strip():
+        lines.append(f"License: {lic['text'].strip()}")
+
+    keywords = meta.get("keywords")
+    if isinstance(keywords, list):
+        kw_items = [str(k).strip() for k in keywords if str(k).strip()]
+        if kw_items:
+            lines.append(f"Keywords: {','.join(kw_items)}")
+    elif isinstance(keywords, str) and keywords.strip():
+        lines.append(f"Keywords: {keywords.strip()}")
+
+    classifiers = meta.get("classifiers")
+    if isinstance(classifiers, list):
+        for cls in classifiers:
+            if isinstance(cls, str) and cls.strip():
+                lines.append(f"Classifier: {cls.strip()}")
+
     lines.append(f"Requires-Python: {cfg.requires_python}")
+
+    readme_body: str | None = None
+    readme_ctype: str | None = None
+    readme = meta.get("readme")
+    if isinstance(readme, str) and readme.strip() and project_dir is not None:
+        readme_path = (project_dir / readme.strip()).resolve()
+        if readme_path.is_file():
+            readme_body = readme_path.read_text(encoding="utf-8")
+            readme_ctype = _readme_content_type(readme.strip())
+    elif isinstance(readme, dict):
+        explicit_ctype = readme.get("content-type")
+        explicit_str = str(explicit_ctype).strip() if isinstance(explicit_ctype, str) else None
+        if isinstance(readme.get("text"), str):
+            readme_body = readme["text"]
+            readme_ctype = explicit_str or "text/plain"
+        elif isinstance(readme.get("file"), str) and project_dir is not None:
+            rel_file = readme["file"].strip()
+            readme_path = (project_dir / rel_file).resolve()
+            if readme_path.is_file():
+                readme_body = readme_path.read_text(encoding="utf-8")
+                readme_ctype = _readme_content_type(rel_file, explicit_str)
+
+    if readme_body is not None:
+        lines.append(f"Description-Content-Type: {readme_ctype or 'text/markdown'}")
+        lines.append("")
+        lines.append(readme_body.rstrip("\r\n"))
+
     return "\n".join(lines) + "\n"
 
 
@@ -293,6 +392,8 @@ def write_deterministic_wheel(
     *,
     plat_tag: str,
     summary: str | None = None,
+    project_meta: dict[str, object] | None = None,
+    project_dir: Path | None = None,
 ) -> Path:
     """Write a PEP 427 (`cp315-abi3.abi3t` on Unix; `cp315-abi3`/`abi3t` on Windows) wheel with deterministic hashes & timestamps."""
     norm_dist = normalize_dist_name(cfg.distribution_name)
@@ -303,7 +404,13 @@ def write_deterministic_wheel(
     wheel_path = out_dir / wheel_name
 
     all_files = dict(files)
-    all_files[f"{dist_info}/METADATA"] = (format_metadata_text(cfg, summary=summary).encode("utf-8"), 0o644)
+    meta_text = format_metadata_text(
+        cfg,
+        summary=summary,
+        project_meta=project_meta,
+        project_dir=project_dir,
+    )
+    all_files[f"{dist_info}/METADATA"] = (meta_text.encode("utf-8"), 0o644)
     all_files[f"{dist_info}/WHEEL"] = (format_wheel_info_text(plat_tag).encode("utf-8"), 0o644)
 
     record_lines: list[str] = []
@@ -774,7 +881,15 @@ def build_project_wheel(
 
     plat_tag = compute_platform_tag()
     _, wheel_tags = _wheel_abi_tags(plat_tag)
-    wheel_path = write_deterministic_wheel(Path(out_dir).resolve(), cfg, wheel_files, plat_tag=plat_tag, summary=summary)
+    wheel_path = write_deterministic_wheel(
+        Path(out_dir).resolve(),
+        cfg,
+        wheel_files,
+        plat_tag=plat_tag,
+        summary=summary,
+        project_meta=py_meta,
+        project_dir=proj_root,
+    )
 
     return BuildResult(
         wheel_path=wheel_path,
@@ -844,7 +959,15 @@ def build_project_editable_wheel(
     }
     plat_tag = compute_platform_tag()
     _, wheel_tags = _wheel_abi_tags(plat_tag)
-    wheel_path = write_deterministic_wheel(Path(out_dir).resolve(), cfg, wheel_files, plat_tag=plat_tag, summary=summary)
+    wheel_path = write_deterministic_wheel(
+        Path(out_dir).resolve(),
+        cfg,
+        wheel_files,
+        plat_tag=plat_tag,
+        summary=summary,
+        project_meta=py_meta,
+        project_dir=proj_root,
+    )
 
     return BuildResult(
         wheel_path=wheel_path,
@@ -880,7 +1003,10 @@ def build_project_sdist(project_dir: str | Path, out_dir: str | Path) -> Path:
     skip_suffixes = (".pyc", ".pyo", ".o", ".so", ".dylib", ".dll", ".pyd", ".whl", ".tar.gz")
 
     entries: dict[str, tuple[bytes, int]] = {
-        f"{top_dir}/PKG-INFO": (format_metadata_text(cfg, summary=summary).encode("utf-8"), 0o644),
+        f"{top_dir}/PKG-INFO": (
+            format_metadata_text(cfg, summary=summary, project_meta=py_meta, project_dir=proj_root).encode("utf-8"),
+            0o644,
+        ),
     }
 
     for path in sorted(proj_root.rglob("*")):
@@ -1144,7 +1270,7 @@ def prepare_metadata_for_build_wheel(
     dist_dir.mkdir(parents=True, exist_ok=True)
     plat_tag = compute_platform_tag()
 
-    meta_bytes = format_metadata_text(cfg, summary=summary).encode("utf-8")
+    meta_bytes = format_metadata_text(cfg, summary=summary, project_meta=py_meta, project_dir=Path.cwd()).encode("utf-8")
     wheel_bytes = format_wheel_info_text(plat_tag).encode("utf-8")
     (dist_dir / "METADATA").write_bytes(meta_bytes)
     (dist_dir / "WHEEL").write_bytes(wheel_bytes)

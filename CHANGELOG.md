@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a3] — 2026-12-05 (PEP 621 Metadata & PyPI README Support)
+
+### Added & Fixed
+- **Full PEP 621 Core Metadata & README emission:** Updated `format_metadata_text()` and its 4 callers in [`python/noxpy/build.py`](python/noxpy/build.py) (`build_project_wheel`, `build_project_editable_wheel`, `build_project_sdist`, `prepare_metadata_for_build_wheel`) to emit `Project-URL`, `Author`/`Author-email`, `Maintainer`/`Maintainer-email`, `License`, `Keywords`, `Classifier`, `Description-Content-Type`, and full `README` body into wheel `METADATA` and sdist `PKG-INFO`.
+- **Unit coverage:** Added [`tests/unit/test_metadata_pep621.py`](tests/unit/test_metadata_pep621.py).
+
 ## [0.7.0a2] — 2026-12-01 (Performance, Ergonomics & Ecosystem Wave 1 Monorepo)
 
 ### Added & Improved

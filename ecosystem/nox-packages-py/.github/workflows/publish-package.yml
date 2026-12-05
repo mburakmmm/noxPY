@@ -1,25 +1,25 @@
 name: Publish NoxPy Ecosystem Package
 
 on:
+  schedule:
+    - cron: "*/30 * * * *"
+  repository_dispatch:
+    types:
+      - upstream-release
   push:
     tags:
       - "nox-*-v*"
   workflow_dispatch:
     inputs:
       package:
-        description: "Package directory under packages/"
+        description: "Package directory under packages/, or 'auto-sync' to publish any new upstream releases"
         required: true
-        type: choice
-        options:
-          - nox-noxen
-          - nox-cipher
-          - nox-nova
-          - nox-pulse
-          - nox-rune
+        default: "auto-sync"
+        type: string
       target:
         description: "Publish target"
         required: true
-        default: "dry-run"
+        default: "pypi"
         type: choice
         options:
           - dry-run
@@ -27,8 +27,12 @@ on:
           - pypi
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
+
+concurrency:
+  group: publish-package-${{ github.event_name == 'schedule' && 'auto-sync' || github.run_id }}
+  cancel-in-progress: false
 
 env:
   NOX_VERSION: "v2.2.137"
@@ -38,36 +42,61 @@ jobs:
   resolve:
     runs-on: ubuntu-24.04
     outputs:
-      pkg_dir: ${{ steps.meta.outputs.pkg_dir }}
-      pkg_name: ${{ steps.meta.outputs.pkg_name }}
-      target: ${{ steps.meta.outputs.target }}
+      entries: ${{ steps.discover.outputs.entries }}
+      has_packages: ${{ steps.discover.outputs.has_packages }}
+      target: ${{ steps.discover.outputs.target }}
     steps:
-      - id: meta
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+          allow-prereleases: true
+      - id: discover
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            PKG="${{ inputs.package }}"
-            TGT="${{ inputs.target }}"
+            PACKAGE="${{ inputs.package }}"
+            TARGET="${{ inputs.target }}"
+          elif [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            PACKAGE="${{ github.event.client_payload.package || 'auto-sync' }}"
+            TARGET="pypi"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            PACKAGE="auto-sync"
+            TARGET="pypi"
           else
             TAG="${GITHUB_REF_NAME}"
-            PKG="${TAG%-v*}"
-            TGT="pypi"
+            PACKAGE="${TAG%-v*}"
+            TARGET="pypi"
           fi
-          echo "pkg_dir=packages/${PKG}" >> "$GITHUB_OUTPUT"
-          echo "pkg_name=${PKG}" >> "$GITHUB_OUTPUT"
-          echo "target=${TGT}" >> "$GITHUB_OUTPUT"
+
+          ENTRIES="$(python scripts/sync_upstream_releases.py discover --package "$PACKAGE" --packages-root packages --target "$TARGET")"
+          HAS_PACKAGES="false"
+          if [ "$ENTRIES" != "[]" ] && [ -n "$ENTRIES" ]; then
+            HAS_PACKAGES="true"
+          fi
+
+          {
+            echo "entries=$ENTRIES"
+            echo "has_packages=$HAS_PACKAGES"
+            echo "target=$TARGET"
+          } >> "$GITHUB_OUTPUT"
 
   build-wheels-unix:
     needs: resolve
+    if: needs.resolve.outputs.has_packages == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        os_target:
           - os: ubuntu-24.04
             label: linux-x86_64
           - os: macos-15
             label: macos-arm64
-    runs-on: ${{ matrix.os }}
+        entry: ${{ fromJson(needs.resolve.outputs.entries) }}
+    runs-on: ${{ matrix.os_target.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -109,7 +138,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "${{ needs.resolve.outputs.pkg_dir }}"
+          if [ "${{ matrix.entry.sync_commit }}" = "true" ]; then
+            "${{ steps.py_gil.outputs.python-path }}" scripts/sync_upstream_releases.py apply \
+              --pkg-dir "${{ matrix.entry.pkg_dir }}" \
+              --version "${{ matrix.entry.version }}" \
+              --ref "${{ matrix.entry.ref }}"
+          fi
+          cd "${{ matrix.entry.pkg_dir }}"
           noxc fetch
           if [ "${{ runner.os }}" = "Linux" ]; then
             export NOXPY_PLATFORM_TAG=manylinux_2_39_x86_64
@@ -126,11 +161,16 @@ jobs:
           /tmp/vt-ft/bin/python -c "import sys, ${MOD}; assert sys._is_gil_enabled() is False; print('3.15t OK:', '${MOD}')"
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.label }}
+          name: wheel--${{ matrix.entry.pkg_name }}--${{ matrix.os_target.label }}
           path: dist/*.whl
 
   build-wheels-windows:
     needs: resolve
+    if: needs.resolve.outputs.has_packages == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJson(needs.resolve.outputs.entries) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,7 +213,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Push-Location "${{ needs.resolve.outputs.pkg_dir }}"
+          if ("${{ matrix.entry.sync_commit }}" -eq "true") {
+            & "${{ steps.py_gil.outputs.python-path }}" scripts\sync_upstream_releases.py apply `
+              --pkg-dir "${{ matrix.entry.pkg_dir }}" `
+              --version "${{ matrix.entry.version }}" `
+              --ref "${{ matrix.entry.ref }}"
+            if ($LASTEXITCODE -ne 0) { throw "sync_upstream_releases.py apply failed" }
+          }
+          Push-Location "${{ matrix.entry.pkg_dir }}"
           try {
             noxc fetch
             if ($LASTEXITCODE -ne 0) { throw "noxc fetch failed (exit $LASTEXITCODE)" }
@@ -205,11 +252,16 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-windows-x64
+          name: wheel--${{ matrix.entry.pkg_name }}--windows-x64
           path: dist/*.whl
 
   build-sdist:
     needs: resolve
+    if: needs.resolve.outputs.has_packages == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJson(needs.resolve.outputs.entries) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -222,20 +274,33 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet "noxpy==${NOXPY_VERSION}"
-          cd "${{ needs.resolve.outputs.pkg_dir }}"
+          if [ "${{ matrix.entry.sync_commit }}" = "true" ]; then
+            python scripts/sync_upstream_releases.py apply \
+              --pkg-dir "${{ matrix.entry.pkg_dir }}" \
+              --version "${{ matrix.entry.version }}" \
+              --ref "${{ matrix.entry.ref }}"
+          fi
+          cd "${{ matrix.entry.pkg_dir }}"
           python -m noxpy build . --sdist --out-dir ../../dist --json
       - uses: actions/upload-artifact@v4
         with:
-          name: sdist
+          name: sdist--${{ matrix.entry.pkg_name }}--all
           path: dist/*.tar.gz
 
   publish:
     needs: [resolve, build-wheels-unix, build-wheels-windows, build-sdist]
+    if: needs.resolve.outputs.has_packages == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        entry: ${{ fromJson(needs.resolve.outputs.entries) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: "*--${{ matrix.entry.pkg_name }}--*"
           path: dist
           merge-multiple: true
       - uses: actions/setup-python@v5
@@ -247,8 +312,14 @@ jobs:
         run: |
           set -euo pipefail
           ls -la dist
+          if [ "${{ matrix.entry.sync_commit }}" = "true" ]; then
+            python scripts/sync_upstream_releases.py apply \
+              --pkg-dir "${{ matrix.entry.pkg_dir }}" \
+              --version "${{ matrix.entry.version }}" \
+              --ref "${{ matrix.entry.ref }}"
+          fi
           python -m pip install --quiet "noxpy==${NOXPY_VERSION}"
-          python -m noxpy publish "${{ needs.resolve.outputs.pkg_dir }}" --${{ needs.resolve.outputs.target == 'testpypi' && 'testpypi' || 'pypi' }} --dist-dir dist --dry-run --json
+          python -m noxpy publish "${{ matrix.entry.pkg_dir }}" --${{ needs.resolve.outputs.target == 'testpypi' && 'testpypi' || 'pypi' }} --dist-dir dist --dry-run --json
       - name: Publish to TestPyPI
         if: needs.resolve.outputs.target == 'testpypi'
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -260,3 +331,21 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+      - name: Commit bumped manifest and tag release
+        if: needs.resolve.outputs.target == 'pypi' && matrix.entry.sync_commit == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ matrix.entry.pkg_dir }}/nox.json" "${{ matrix.entry.pkg_dir }}/pyproject.toml"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(${{ matrix.entry.pkg_name }}): release ${{ matrix.entry.version }} (upstream ${{ matrix.entry.tag }})"
+            git pull --rebase origin main
+            git push origin main
+          fi
+          TAG="${{ matrix.entry.pkg_name }}-v${{ matrix.entry.version }}"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag -a "$TAG" -m "${{ matrix.entry.pkg_name }} ${{ matrix.entry.version }}"
+            git push origin "$TAG"
+          fi

@@ -1,0 +1,10 @@
+.venv/
+.vt/
+.nox/
+.noxpy-cache/
+dist/
+build/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

@@ -22,7 +22,8 @@ GITHUB_REPO_RE = re.compile(
 )
 PEP440_TAG_RE = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:[-.]?(?P<pre_kind>alpha|beta|rc|a|b|dev)[-.]?(?P<pre_num>\d*))?$"
+    r"(?:[-.]?(?P<pre_kind>alpha|beta|rc|a|b|dev)[-.]?(?P<pre_num>\d*))?"
+    r"(?:[-.]?post(?P<post_num>\d+))?$"
 )
 PRE_MAP = {
     "alpha": ("a", 1),
@@ -39,22 +40,25 @@ def _log(msg: str) -> None:
 
 
 def normalize_pep440(raw: str) -> str:
-    """Normalize tags like `v0.12.1` or `v1.2.0-beta.3` into PEP 440 strings."""
+    """Normalize tags like `v0.12.1`, `v2.0.0-rc.1`, or `0.12.1.post1` into PEP 440 strings."""
     cleaned = raw.strip()
     m = PEP440_TAG_RE.match(cleaned)
     if not m:
         raise ValueError(f"Unsupported release version/tag format: {raw!r}")
-    base = f"{int(m.group('major'))}.{int(m.group('minor'))}.{int(m.group('patch'))}"
+    out = f"{int(m.group('major'))}.{int(m.group('minor'))}.{int(m.group('patch'))}"
     kind = m.group("pre_kind")
-    if not kind:
-        return base
-    suffix, _ = PRE_MAP[kind]
-    num = m.group("pre_num") or "0"
-    return f"{base}{suffix}{int(num)}"
+    if kind:
+        suffix, _ = PRE_MAP[kind]
+        num = m.group("pre_num") or "0"
+        out = f"{out}{suffix}{int(num)}"
+    post = m.group("post_num")
+    if post is not None:
+        out = f"{out}.post{int(post)}"
+    return out
 
 
-def version_key(ver: str) -> tuple[int, int, int, int, int]:
-    """Return comparable tuple `(major, minor, patch, stage_rank, pre_num)`."""
+def version_key(ver: str) -> tuple[int, int, int, int, int, int]:
+    """Return comparable tuple `(major, minor, patch, stage_rank, pre_num, post_num)`."""
     norm = normalize_pep440(ver)
     m = PEP440_TAG_RE.match(norm)
     if not m:
@@ -66,12 +70,14 @@ def version_key(ver: str) -> tuple[int, int, int, int, int]:
     else:
         _, stage_rank = PRE_MAP[kind]
         pre_num = int(m.group("pre_num") or "0")
+    post_num = int(m.group("post_num")) if m.group("post_num") is not None else -1
     return (
         int(m.group("major")),
         int(m.group("minor")),
         int(m.group("patch")),
         stage_rank,
         pre_num,
+        post_num,
     )
 
 
@@ -160,19 +166,32 @@ def discover(args: argparse.Namespace) -> list[dict[str, object]]:
     github_token = os.environ.get("GITHUB_TOKEN") or None
 
     if args.package != "auto-sync":
-        pkg_path = packages_root / args.package
-        pkg_name, current_ver, _, current_ref = load_package_meta(pkg_path)
-        _log(f"[manual] {pkg_name}: version={current_ver}, ref={current_ref[:12]}")
-        return [
-            {
-                "pkg_name": pkg_name,
-                "pkg_dir": f"{packages_root.as_posix().rstrip('/')}/{args.package}",
-                "version": current_ver,
-                "ref": current_ref,
-                "tag": f"v{current_ver}",
-                "sync_commit": False,
-            }
-        ]
+        if not packages_root.is_dir():
+            raise FileNotFoundError(f"Packages root not found: {packages_root}")
+        if args.package == "all":
+            pkg_dirs = [
+                p.name
+                for p in sorted(packages_root.iterdir())
+                if p.is_dir() and (p / "pyproject.toml").is_file() and (p / "nox.json").is_file()
+            ]
+        else:
+            pkg_dirs = [part.strip() for part in args.package.split(",") if part.strip()]
+        entries: list[dict[str, object]] = []
+        for pkg_dir_name in pkg_dirs:
+            pkg_path = packages_root / pkg_dir_name
+            pkg_name, current_ver, _, current_ref = load_package_meta(pkg_path)
+            _log(f"[manual] {pkg_name}: version={current_ver}, ref={current_ref[:12]}")
+            entries.append(
+                {
+                    "pkg_name": pkg_name,
+                    "pkg_dir": f"{packages_root.as_posix().rstrip('/')}/{pkg_dir_name}",
+                    "version": current_ver,
+                    "ref": current_ref,
+                    "tag": f"v{current_ver}",
+                    "sync_commit": False,
+                }
+            )
+        return entries
 
     entries: list[dict[str, object]] = []
     if not packages_root.is_dir():

@@ -1,6 +1,6 @@
 {
   "name": "nox_chronos_bridge",
-  "version": "1.0.0",
+  "version": "1.0.0.post1",
   "source": "nox",
   "entry": "src/lib.nox",
   "requires": [

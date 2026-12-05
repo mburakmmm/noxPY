@@ -1,6 +1,6 @@
 {
   "name": "nox_rune_bridge",
-  "version": "2.1.0",
+  "version": "2.1.0.post1",
   "source": "nox",
   "entry": "src/lib.nox",
   "requires": [

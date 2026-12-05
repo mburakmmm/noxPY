@@ -1,14 +1,36 @@
 [build-system]
-requires = ["noxpy>=0.7.0a2"]
+requires = ["noxpy>=0.7.0a3"]
 build-backend = "noxpy.build"
 
 [project]
 name = "nox-prism"
-version = "2.0.0"
+version = "2.0.0.post1"
 description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Prism color & image codec utilities"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.15"
+authors = [{ name = "Melih Burak Memis" }]
+keywords = ["nox", "noxpy", "prism", "color", "srgb", "gif", "lzw", "png", "paeth", "free-threaded", "abi3t"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Multimedia :: Graphics",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/mburakmmm/nox-packages-py/tree/main/packages/nox-prism"
+Repository = "https://github.com/mburakmmm/nox-packages-py"
+Upstream = "https://github.com/mburakmmm/prism"
+Issues = "https://github.com/mburakmmm/nox-packages-py/issues"
 
 [tool.noxpy]
 module-name = "nox_prism"

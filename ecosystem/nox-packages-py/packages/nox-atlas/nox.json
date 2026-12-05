@@ -1,6 +1,6 @@
 {
   "name": "nox_atlas_bridge",
-  "version": "2.0.0rc1",
+  "version": "2.0.0rc1.post1",
   "source": "nox",
   "entry": "src/lib.nox",
   "requires": [

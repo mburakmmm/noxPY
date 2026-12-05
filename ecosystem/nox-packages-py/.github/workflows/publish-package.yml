@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "Package directory under packages/, or 'auto-sync' to publish any new upstream releases"
+        description: "Package name(s) under packages/ (comma-separated), 'all', or 'auto-sync'"
         required: true
         default: "auto-sync"
         type: string
@@ -36,7 +36,7 @@ concurrency:
 
 env:
   NOX_VERSION: "v2.2.137"
-  NOXPY_VERSION: "0.7.0a2"
+  NOXPY_VERSION: "0.7.0a3"
 
 jobs:
   resolve:

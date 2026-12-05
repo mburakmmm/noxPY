@@ -1,6 +1,6 @@
 {
   "name": "nox_nova_bridge",
-  "version": "0.8.0",
+  "version": "0.8.0.post1",
   "source": "nox",
   "entry": "src/lib.nox",
   "requires": [

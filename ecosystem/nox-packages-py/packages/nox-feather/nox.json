@@ -1,6 +1,6 @@
 {
   "name": "nox_feather_bridge",
-  "version": "0.4.0",
+  "version": "0.4.0.post1",
   "source": "nox",
   "entry": "src/lib.nox",
   "requires": [

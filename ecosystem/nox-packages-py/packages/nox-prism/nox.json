@@ -1,0 +1,14 @@
+{
+  "name": "nox_prism_bridge",
+  "version": "2.0.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "prism",
+      "repo": "https://github.com/mburakmmm/prism.git",
+      "ref": "33aef355afa7393f03ceb6987eba59c6ed977c4b",
+      "require_signed_commit": false
+    }
+  ]
+}

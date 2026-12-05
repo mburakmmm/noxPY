@@ -1,0 +1,14 @@
+{
+  "name": "nox_feather_bridge",
+  "version": "0.4.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "feather",
+      "repo": "https://github.com/mburakmmm/feather.git",
+      "ref": "eb0df40259e8879bd55ed3f433c45154af8a394c",
+      "require_signed_commit": false
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "nox_chronos_bridge",
+  "version": "1.0.0",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "chronos",
+      "repo": "https://github.com/mburakmmm/chronos.git",
+      "ref": "2e90c87f83b90c4ecd34cb8b7da1fbf3b7e15212",
+      "require_signed_commit": false
+    }
+  ]
+}

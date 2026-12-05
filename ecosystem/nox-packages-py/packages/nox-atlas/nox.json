@@ -1,0 +1,14 @@
+{
+  "name": "nox_atlas_bridge",
+  "version": "2.0.0rc1",
+  "source": "nox",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "atlas",
+      "repo": "https://github.com/mburakmmm/atlas.git",
+      "ref": "deb346635b9ef09b9f806eb9b0ff9f26371217c7",
+      "require_signed_commit": false
+    }
+  ]
+}

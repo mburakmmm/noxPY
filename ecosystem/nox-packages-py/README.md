@@ -11,10 +11,11 @@ Unified Python distribution monorepo for native Nox frameworks powered by **NoxP
 | **Wave 1** | `nox-nova` | `import nox_nova` | `mburakmmm/nova` | `0.8.0` | Live on PyPI (`Headers.get(..., default=...)`) |
 | **Wave 1** | `nox-pulse` | `import nox_pulse` | `mburakmmm/pulse` | `0.2.0` | Live on PyPI |
 | **Wave 1** | `nox-rune` | `import nox_rune` | `mburakmmm/rune` | `2.1.0` | Live on PyPI |
-| **Wave 2** | `nox-prism` | `import nox_prism` | `mburakmmm/prism` | `2.0.0` | Ready for PyPI (Verified 3.15/3.15t) |
-| **Wave 2** | `nox-feather` | `import nox_feather` | `mburakmmm/feather` | `0.4.0` | Ready for PyPI (Verified 3.15/3.15t) |
-| **Wave 2** | `nox-chronos` | `import nox_chronos` | `mburakmmm/chronos` | `1.0.0` | Ready for PyPI (Verified 3.15/3.15t) |
-| **Wave 3** | `nox-atlas`, `nox-ember` | `nox_atlas`, `nox_ember` | `atlas` (2.0), `ember` | — | Planned |
+| **Wave 2** | `nox-prism` | `import nox_prism` | `mburakmmm/prism` | `2.0.0` | Live on PyPI |
+| **Wave 2** | `nox-feather` | `import nox_feather` | `mburakmmm/feather` | `0.4.0` | Live on PyPI |
+| **Wave 2** | `nox-chronos` | `import nox_chronos` | `mburakmmm/chronos` | `1.0.0` | Live on PyPI |
+| **Wave 3** | `nox-atlas` | `import nox_atlas` | `mburakmmm/atlas` | `2.0.0rc1` | Ready for PyPI (Verified 3.15/3.15t) |
+| **Wave 3** | `nox-ember` | `import nox_ember` | `mburakmmm/ember` | — | Waiting for upstream `mburakmmm/ember` push |
 
 ## Automatic Upstream Release Sync
 

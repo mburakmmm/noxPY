@@ -1,4 +1,6 @@
 import cipher.encoding
+import cipher.jws
+import cipher.openssl_provider
 
 
 @export
@@ -39,3 +41,54 @@ def decode_base64url_hex(encoded: str) -> str:
 @export
 def encode_base64url_from_hex(hex_str: str) -> str:
     return cipher.encoding.encode_base64url_from_hex(hex_str)
+
+
+@export
+def openssl_available() -> bool:
+    return cipher.openssl_provider.is_openssl_available()
+
+
+@export
+def hmac_sign_hex(alg: str, secret: str, data: str) -> str:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    raw_sig: str = prov.sign_hmac(alg, secret, data)
+    return cipher.encoding.bytes_to_hex(raw_sig)
+
+
+@export
+def hmac_verify_hex(alg: str, secret: str, data: str, sig_hex: str) -> bool:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    raw_sig: str = cipher.encoding.hex_to_bytes(sig_hex)
+    return prov.verify_hmac(alg, secret, data, raw_sig)
+
+
+@export
+def asym_sign_hex(alg: str, private_key: str, data: str) -> str:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    raw_sig: str = prov.sign_asymmetric(alg, private_key, data)
+    return cipher.encoding.bytes_to_hex(raw_sig)
+
+
+@export
+def asym_verify_hex(alg: str, public_key: str, data: str, sig_hex: str) -> bool:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    raw_sig: str = cipher.encoding.hex_to_bytes(sig_hex)
+    return prov.verify_asymmetric(alg, public_key, data, raw_sig)
+
+
+@export
+def jws_sign(payload: str, alg: str, key_material: str, kid: str = "", typ: str = "JWT") -> str:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    return cipher.jws.sign_jws(payload, alg, key_material, kid, typ, prov)
+
+
+@export
+def jws_verify(token: str, key_material: str, allowed_algs: list[str]) -> str:
+    prov: cipher.openssl_provider.OpenSslCryptoProvider = cipher.openssl_provider.OpenSslCryptoProvider()
+    verified: cipher.jws.VerifiedJws = cipher.jws.verify_jws(
+        token,
+        key_material,
+        cipher.jws.VerificationProfile(allowed_algs),
+        prov,
+    )
+    return verified.payload

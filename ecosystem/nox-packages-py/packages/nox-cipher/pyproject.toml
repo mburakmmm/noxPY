@@ -1,11 +1,11 @@
 [build-system]
-requires = ["noxpy>=0.7.0a3"]
+requires = ["noxpy>=0.7.0a4"]
 build-backend = "noxpy.build"
 
 [project]
 name = "nox-cipher"
-version = "1.2.0.post1"
-description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Cipher encoding & crypto utilities"
+version = "1.2.0.post2"
+description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Cipher encoding, OpenSSL EVP, and JWS utilities"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.15"
@@ -47,3 +47,15 @@ repository = "pypi"
 trigger = "release-tag"
 include-sdist = true
 require-attestation = true
+
+[tool.noxpy.native]
+schema-version = 1
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "cipher_openssl"
+language = "c"
+linkage = "static"
+thread-safety = "thread-safe"
+sources = ["native/cipher_openssl_shim.c"]
+include-dirs = ["native"]

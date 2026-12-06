@@ -29,7 +29,7 @@ from .config import DIST_NAME_RE, NoxPyProjectConfig, load_pyproject
 from .errors import DiagnosticLocation, NoxPyError
 from .ir import IDENT_RE, ModuleIR, parse_upstream_metadata_json
 from .lockfile import compute_lock_digest
-from .native_deps import collect_native_cache_inputs, compile_native_components
+from .native_deps import collect_native_cache_inputs, compile_native_components, finalize_extension_loader_paths
 
 
 @dataclass(frozen=True)
@@ -563,7 +563,7 @@ def _compile_and_audit_extension(
     *,
     release: bool,
     use_cache: bool,
-) -> tuple[bytes, str | None, tuple[str, ...], AuditResult, str, str, str, bool]:
+) -> tuple[bytes, str | None, tuple[str, ...], AuditResult, str, str, str, bool, tuple[tuple[str, bytes], ...]]:
     native_root = _find_native_root()
     noxc_p, noxrt_p, nox_inc, noxc_ver, noxc_sha, noxrt_sha = _find_nox_toolchain()
     if sys.platform not in ("darwin", "win32") and not sys.platform.startswith("linux"):
@@ -575,6 +575,7 @@ def _compile_and_audit_extension(
     plat_tag = compute_platform_tag()
     abi_tag, _ = _wheel_abi_tags(plat_tag)
 
+    libs_dir_name = f"{normalize_dist_name(cfg.distribution_name)}.libs"
     native_inputs = collect_native_cache_inputs(proj_root, cfg.native)
 
     cache_key = _compute_cache_key(
@@ -596,15 +597,24 @@ def _compile_and_audit_extension(
     cached_so = cache_entry / ext_fname
     cached_meta = cache_entry / "meta.json"
     cached_pyi = cache_entry / f"{cfg.leaf_name}.pyi"
+    cached_bundled_dir = cache_entry / "bundled"
 
     if use_cache and cached_so.is_file() and cached_meta.is_file():
         try:
             meta = json.loads(cached_meta.read_text(encoding="utf-8"))
-            audit = audit_extension_binary(cached_so, f"PyModExport_{cfg.leaf_name}")
+            cached_bundle_names = tuple(str(x) for x in meta.get("bundled_libs", []))
+            audit = audit_extension_binary(
+                cached_so,
+                f"PyModExport_{cfg.leaf_name}",
+                allowed_bundled_libs=cached_bundle_names,
+            )
             if audit.sha256 == meta.get("extension_sha256"):
+                bundled_payloads = tuple(
+                    (bname, (cached_bundled_dir / bname).read_bytes()) for bname in cached_bundle_names
+                )
                 pyi_src = cached_pyi.read_text(encoding="utf-8") if (cfg.generate_stubs and cached_pyi.is_file()) else None
                 exports = tuple(str(x) for x in meta.get("exported_functions", []))
-                return cached_so.read_bytes(), pyi_src, exports, audit, noxc_ver, noxc_sha, noxrt_sha, True
+                return cached_so.read_bytes(), pyi_src, exports, audit, noxc_ver, noxc_sha, noxrt_sha, True, bundled_payloads
         except (OSError, json.JSONDecodeError, NoxPyError):
             pass  # Fall through to clean recompile if cache entry is corrupt
 
@@ -678,8 +688,9 @@ def _compile_and_audit_extension(
             cc=cc,
             work_dir=work,
             release=release,
+            libs_dir_name=libs_dir_name,
         )
-        extra_objs = [str(p) for p in (*native_links.object_files, *native_links.static_libs)]
+        extra_objs = [str(p) for p in (*native_links.object_files, *native_links.static_libs, *native_links.link_shared_libs)]
         extra_lib_dirs = [f"-L{d}" for d in native_links.library_dirs]
         extra_libs = [f"-l{lib}" for lib in native_links.libraries]
 
@@ -805,6 +816,11 @@ def _compile_and_audit_extension(
                 "-shared",
                 "-Wl,--gc-sections",
                 f"-Wl,--version-script,{ver_file}",
+                *(
+                    [f"-Wl,-rpath,$ORIGIN/{libs_dir_name}", "-Wl,--disable-new-dtags"]
+                    if native_links.bundled_libs
+                    else []
+                ),
                 "-o",
                 str(so_path),
                 str(adapter_o),
@@ -826,7 +842,14 @@ def _compile_and_audit_extension(
                 f"Extension linking failed:\n{detail}",
             )
 
-        audit = audit_extension_binary(so_path, f"PyModExport_{cfg.leaf_name}")
+        finalize_extension_loader_paths(so_path, native_links.bundled_libs, libs_dir_name)
+        bundled_names = tuple(p.name for p in native_links.bundled_libs)
+        bundled_payloads = tuple((p.name, p.read_bytes()) for p in native_links.bundled_libs)
+        audit = audit_extension_binary(
+            so_path,
+            f"PyModExport_{cfg.leaf_name}",
+            allowed_bundled_libs=bundled_names,
+        )
         so_bytes = so_path.read_bytes()
         exported_fns = tuple(
             [fn.name for fn in ir.functions]
@@ -839,6 +862,10 @@ def _compile_and_audit_extension(
         tmp_cache = Path(tempfile.mkdtemp(prefix=f".{cache_key[:12]}-tmp-", dir=str(cache_root)))
         try:
             (tmp_cache / ext_fname).write_bytes(so_bytes)
+            if bundled_payloads:
+                (tmp_cache / "bundled").mkdir(parents=True, exist_ok=True)
+                for bname, bbytes in bundled_payloads:
+                    (tmp_cache / "bundled" / bname).write_bytes(bbytes)
             if pyi_src is not None:
                 (tmp_cache / f"{cfg.leaf_name}.pyi").write_text(pyi_src, encoding="utf-8")
             (tmp_cache / "meta.json").write_text(
@@ -846,6 +873,7 @@ def _compile_and_audit_extension(
                     {
                         "extension_sha256": audit.sha256,
                         "exported_functions": list(exported_fns),
+                        "bundled_libs": list(bundled_names),
                     }
                 ),
                 encoding="utf-8",
@@ -857,7 +885,7 @@ def _compile_and_audit_extension(
             if tmp_cache.exists():
                 shutil.rmtree(tmp_cache, ignore_errors=True)
 
-    return so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, False
+    return so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, False, bundled_payloads
 
 
 def build_project_wheel(
@@ -882,7 +910,7 @@ def build_project_wheel(
             location=DiagnosticLocation(file=str(pyproject_path)),
         )
 
-    so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, cache_hit = _compile_and_audit_extension(
+    so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, cache_hit, bundled_payloads = _compile_and_audit_extension(
         proj_root,
         cfg,
         release=release,
@@ -894,6 +922,15 @@ def build_project_wheel(
     ext_fname = _ext_filename(cfg.leaf_name)
     ext_rel = f"{pkg_prefix}/{ext_fname}" if pkg_prefix else ext_fname
     wheel_files[ext_rel] = (so_bytes, 0o755)
+
+    if bundled_payloads:
+        libs_dir_name = f"{normalize_dist_name(cfg.distribution_name)}.libs"
+        for bname, bbytes in bundled_payloads:
+            if sys.platform == "win32":
+                brel = f"{pkg_prefix}/{bname}" if pkg_prefix else bname
+            else:
+                brel = f"{pkg_prefix}/{libs_dir_name}/{bname}" if pkg_prefix else f"{libs_dir_name}/{bname}"
+            wheel_files[brel] = (bbytes, 0o755)
 
     if pyi_src is not None:
         pyi_rel = f"{pkg_prefix}/{cfg.leaf_name}.pyi" if pkg_prefix else f"{cfg.leaf_name}.pyi"
@@ -959,7 +996,7 @@ def build_project_editable_wheel(
             location=DiagnosticLocation(file=str(pyproject_path)),
         )
 
-    so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, cache_hit = _compile_and_audit_extension(
+    so_bytes, pyi_src, exported_fns, audit, noxc_ver, noxc_sha, noxrt_sha, cache_hit, bundled_payloads = _compile_and_audit_extension(
         proj_root,
         cfg,
         release=release,
@@ -978,6 +1015,14 @@ def build_project_editable_wheel(
     ext_file = ext_dir / _ext_filename(cfg.leaf_name)
     ext_file.write_bytes(so_bytes)
     os.chmod(ext_file, 0o755)
+
+    if bundled_payloads:
+        libs_dir = ext_dir if sys.platform == "win32" else (ext_dir / f"{normalize_dist_name(cfg.distribution_name)}.libs")
+        libs_dir.mkdir(parents=True, exist_ok=True)
+        for bname, bbytes in bundled_payloads:
+            bf = libs_dir / bname
+            bf.write_bytes(bbytes)
+            os.chmod(bf, 0o755)
 
     if pyi_src is not None:
         (ext_dir / f"{cfg.leaf_name}.pyi").write_text(pyi_src, encoding="utf-8")

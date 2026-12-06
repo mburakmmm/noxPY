@@ -44,6 +44,7 @@ ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
         "sources",
         "include-dirs",
         "static-libs",
+        "shared-libs",
         "defines",
         "cflags",
         "libraries",
@@ -55,7 +56,7 @@ ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
 )
 ALLOWED_NATIVE_LANGUAGES = frozenset({"c", "cpp", "zig", "rust", "mixed"})
 ALLOWED_NATIVE_BUILD_SYSTEMS = frozenset({"direct", "cmake", "zig", "cargo"})
-ALLOWED_NATIVE_LINKAGES = frozenset({"static", "system"})
+ALLOWED_NATIVE_LINKAGES = frozenset({"static", "system", "bundled"})
 ALLOWED_NATIVE_THREAD_SAFETY = frozenset({"thread-safe", "serialized", "main-thread-only"})
 NATIVE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.:/+@-]*)?$")
 NATIVE_LIB_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
@@ -165,6 +166,7 @@ class NativeComponentConfig:
     sources: tuple[str, ...] = ()
     include_dirs: tuple[str, ...] = ()
     static_libs: tuple[str, ...] = ()
+    shared_libs: tuple[str, ...] = ()
     defines: tuple[str, ...] = ()
     cflags: tuple[str, ...] = ()
     libraries: tuple[str, ...] = ()
@@ -695,7 +697,7 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             if not isinstance(linkage, str) or linkage.strip() not in ALLOWED_NATIVE_LINKAGES:
                 raise NoxPyError(
                     "NPY-E-CONFIG",
-                    f"Invalid linkage for {comp_name!r}: {linkage!r} (expected 'static' or 'system')",
+                    f"Invalid linkage for {comp_name!r}: {linkage!r} (expected 'static', 'system', or 'bundled')",
                     location=loc,
                 )
             linkage = linkage.strip()
@@ -712,6 +714,7 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             sources = _parse_comp_paths(comp_tbl, comp_name, "sources")
             include_dirs = _parse_comp_paths(comp_tbl, comp_name, "include-dirs")
             static_libs = _parse_comp_paths(comp_tbl, comp_name, "static-libs")
+            shared_libs = _parse_comp_paths(comp_tbl, comp_name, "shared-libs")
             library_dirs = _parse_comp_paths(comp_tbl, comp_name, "library-dirs")
             defines = _parse_comp_tokens(comp_tbl, comp_name, "defines", NATIVE_DEFINE_RE)
             cflags = _parse_comp_tokens(comp_tbl, comp_name, "cflags", NATIVE_CFLAG_RE, cflag_mode=True)
@@ -725,10 +728,10 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
                         f"Native component {comp_name!r} with build-system='direct' does not support language={lang!r}",
                         location=loc,
                     )
-                if not sources and not static_libs:
+                if not sources and not static_libs and not shared_libs:
                     raise NoxPyError(
                         "NPY-E-CONFIG",
-                        f"Native component {comp_name!r} must declare at least one entry in 'sources' or 'static-libs'",
+                        f"Native component {comp_name!r} must declare at least one entry in 'sources', 'static-libs', or 'shared-libs'",
                         location=loc,
                     )
             elif bsys == "cmake":
@@ -777,6 +780,7 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
                     sources=sources,
                     include_dirs=include_dirs,
                     static_libs=static_libs,
+                    shared_libs=shared_libs,
                     defines=defines,
                     cflags=cflags,
                     libraries=libraries,

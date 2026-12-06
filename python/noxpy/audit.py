@@ -146,7 +146,18 @@ def _run_tool(cmd: list[str], loc: DiagnosticLocation) -> str:
     return res.stdout
 
 
-def _audit_darwin(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) -> tuple[list[str], list[str], list[str]]:
+def _is_nox_runtime_dep(name: str) -> bool:
+    low = Path(name).name.lower()
+    return low.startswith("libnox") or "noxrt" in low or "nox_host" in low
+
+
+def _audit_darwin(
+    so_path: Path,
+    expected_symbol: str,
+    loc: DiagnosticLocation,
+    *,
+    allowed_bundled_libs: frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str], list[str]]:
     exports = [
         line.strip().split()[-1]
         for line in _run_tool(["nm", "-gU", str(so_path)], loc).splitlines()
@@ -165,7 +176,13 @@ def _audit_darwin(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) 
 
     otool_lines = [line.strip() for line in _run_tool(["otool", "-L", str(so_path)], loc).splitlines()[1:] if line.strip()]
     deps = [line.split()[0] for line in otool_lines]
-    bad_deps = [d for d in deps if "nox" in d.lower() or not d.startswith("/usr/lib/")]
+    bad_deps: list[str] = []
+    for d in deps:
+        if d.startswith("/usr/lib/") or d.startswith("/System/Library/Frameworks/"):
+            continue
+        if d.startswith("@loader_path/") and Path(d).name in allowed_bundled_libs and not _is_nox_runtime_dep(d):
+            continue
+        bad_deps.append(d)
     if bad_deps:
         raise NoxPyError(
             "NPY-E-ABI",
@@ -218,7 +235,13 @@ def _resolve_linux_max_glibc(
     return max_glibc, raw
 
 
-def _audit_linux(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) -> tuple[list[str], list[str], list[str]]:
+def _audit_linux(
+    so_path: Path,
+    expected_symbol: str,
+    loc: DiagnosticLocation,
+    *,
+    allowed_bundled_libs: frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str], list[str]]:
     expected_c = expected_symbol[1:] if expected_symbol.startswith("_PyModExport_") else expected_symbol
     exports = [
         line.strip().split()[-1]
@@ -259,7 +282,11 @@ def _audit_linux(so_path: Path, expected_symbol: str, loc: DiagnosticLocation) -
 
     ldd_lines = [line.strip() for line in _run_tool(["ldd", str(so_path)], loc).splitlines() if line.strip()]
     deps = [line.split()[0] for line in ldd_lines]
-    bad_deps = [d for d in deps if "nox" in d.lower()]
+    bad_deps = [
+        d
+        for d in deps
+        if (_is_nox_runtime_dep(d) or ("nox" in d.lower() and Path(d).name not in allowed_bundled_libs))
+    ]
     if bad_deps:
         raise NoxPyError(
             "NPY-E-ABI",
@@ -294,7 +321,13 @@ def _pe_read_cstr(data: bytes, offset: int | None) -> str:
     return data[offset:end].decode("utf-8", errors="replace")
 
 
-def _audit_windows(pyd_path: Path, expected_symbol: str, loc: DiagnosticLocation) -> tuple[list[str], list[str], list[str]]:
+def _audit_windows(
+    pyd_path: Path,
+    expected_symbol: str,
+    loc: DiagnosticLocation,
+    *,
+    allowed_bundled_libs: frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str], list[str]]:
     data = pyd_path.read_bytes()
     if len(data) < 0x40 or data[:2] != b"MZ":
         raise NoxPyError("NPY-E-ABI", f"Invalid PE binary (missing MZ header): {pyd_path}", location=loc)
@@ -353,7 +386,8 @@ def _audit_windows(pyd_path: Path, expected_symbol: str, loc: DiagnosticLocation
             if dll_name:
                 deps.append(dll_name)
                 low_dll = dll_name.lower()
-                if "nox" in low_dll:
+                allowed_low = {a.lower() for a in allowed_bundled_libs}
+                if _is_nox_runtime_dep(dll_name) or ("nox" in low_dll and low_dll not in allowed_low):
                     raise NoxPyError(
                         "NPY-E-ABI",
                         f"Unexpected external Nox DLL dependency: {dll_name}",
@@ -396,7 +430,12 @@ def _audit_windows(pyd_path: Path, expected_symbol: str, loc: DiagnosticLocation
     return exports, py_c_syms, deps
 
 
-def audit_extension_binary(so_path: str | Path, expected_export_symbol: str) -> AuditResult:
+def audit_extension_binary(
+    so_path: str | Path,
+    expected_export_symbol: str,
+    *,
+    allowed_bundled_libs: tuple[str, ...] = (),
+) -> AuditResult:
     """Audit a compiled `.abi3t.so` / `.pyd` extension against NoxPy §5/§6 ABI & closure contracts."""
     path = Path(so_path)
     loc = DiagnosticLocation(file=str(path))
@@ -404,13 +443,29 @@ def audit_extension_binary(so_path: str | Path, expected_export_symbol: str) -> 
         raise NoxPyError("NPY-E-ABI", f"Compiled extension binary not found: {path}", location=loc)
 
     sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    allowed_set = frozenset(allowed_bundled_libs)
 
     if sys.platform == "darwin":
-        exports, py_c_syms, deps = _audit_darwin(path, expected_export_symbol, loc)
+        exports, py_c_syms, deps = _audit_darwin(
+            path,
+            expected_export_symbol,
+            loc,
+            allowed_bundled_libs=allowed_set,
+        )
     elif sys.platform.startswith("linux"):
-        exports, py_c_syms, deps = _audit_linux(path, expected_export_symbol, loc)
+        exports, py_c_syms, deps = _audit_linux(
+            path,
+            expected_export_symbol,
+            loc,
+            allowed_bundled_libs=allowed_set,
+        )
     elif sys.platform == "win32":
-        exports, py_c_syms, deps = _audit_windows(path, expected_export_symbol, loc)
+        exports, py_c_syms, deps = _audit_windows(
+            path,
+            expected_export_symbol,
+            loc,
+            allowed_bundled_libs=allowed_set,
+        )
     else:
         raise NoxPyError("NPY-E-ABI", f"Unsupported platform for binary audit: {sys.platform}", location=loc)
 

@@ -1,4 +1,4 @@
-"""Phase 8A/8C native dependency compilation (C, C++, Zig, CMake, Cargo), cache-input collection, and link planning."""
+"""Phase 8A/8C/8D native dependency compilation (C, C++, Zig, CMake, Cargo, bundled shared libs), cache hashing, and link planning."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ SKIP_SOURCE_DIR_PARTS = frozenset({".git", "build", "target", "zig-out", ".zig-c
 class NativeLinkInputs:
     object_files: tuple[Path, ...] = ()
     static_libs: tuple[Path, ...] = ()
+    link_shared_libs: tuple[Path, ...] = ()
+    bundled_libs: tuple[Path, ...] = ()
     library_dirs: tuple[Path, ...] = ()
     libraries: tuple[str, ...] = ()
     frameworks: tuple[str, ...] = ()
@@ -37,7 +39,7 @@ def collect_native_cache_inputs(proj_root: Path, native_cfg: NativeConfig) -> tu
     root = proj_root.resolve()
     seen: dict[str, bytes] = {}
     for comp in native_cfg.components:
-        for rel in (*comp.sources, *comp.static_libs):
+        for rel in (*comp.sources, *comp.static_libs, *comp.shared_libs):
             fp = (root / rel).resolve()
             if fp.is_file():
                 seen.setdefault(rel, fp.read_bytes())
@@ -58,7 +60,12 @@ def collect_native_cache_inputs(proj_root: Path, native_cfg: NativeConfig) -> tu
                     rel_parts = fp.relative_to(src_dir).parts
                     if any(part in SKIP_SOURCE_DIR_PARTS for part in rel_parts):
                         continue
-                    if fp.suffix.lower() in SOURCE_DIR_SUFFIXES or fp.name in ("CMakeLists.txt", "build.zig", "Cargo.toml", "Cargo.lock"):
+                    if fp.suffix.lower() in SOURCE_DIR_SUFFIXES or fp.name in (
+                        "CMakeLists.txt",
+                        "build.zig",
+                        "Cargo.toml",
+                        "Cargo.lock",
+                    ):
                         rel_p = fp.relative_to(root).as_posix()
                         seen.setdefault(rel_p, fp.read_bytes())
     return tuple(sorted(seen.items()))
@@ -105,22 +112,117 @@ def _run_build_cmd(cmd: list[str], *, cwd: Path | None, env: dict[str, str] | No
         )
 
 
-def _find_built_static_lib(search_dir: Path, artifact: str, comp_name: str) -> Path:
-    exact_names = (f"lib{artifact}.a", f"{artifact}.lib", f"lib{artifact.replace('-', '_')}.a", f"{artifact.replace('-', '_')}.lib")
+def _find_built_lib(search_dir: Path, artifact: str, comp_name: str, *, shared: bool) -> Path:
+    stem = artifact.replace("-", "_")
+    if shared:
+        if sys.platform == "darwin":
+            exact_names = (f"lib{artifact}.dylib", f"lib{stem}.dylib")
+            suffixes = (".dylib",)
+        elif sys.platform == "win32":
+            exact_names = (f"{artifact}.dll", f"{stem}.dll", f"lib{artifact}.dll", f"lib{stem}.dll")
+            suffixes = (".dll",)
+        else:
+            exact_names = (f"lib{artifact}.so", f"lib{stem}.so")
+            suffixes = (".so",)
+    else:
+        exact_names = (f"lib{artifact}.a", f"{artifact}.lib", f"lib{stem}.a", f"{stem}.lib")
+        suffixes = (".a", ".lib")
+
     candidates: list[Path] = []
     for f in sorted(search_dir.rglob("*")):
-        if not f.is_file():
+        if not f.is_file() or f.is_symlink():
             continue
         if f.name in exact_names:
             return f
-        if f.suffix in (".a", ".lib") and (artifact in f.stem or artifact.replace("-", "_") in f.stem):
+        if f.suffix in suffixes and (artifact in f.name or stem in f.name):
             candidates.append(f)
     if candidates:
         return candidates[0]
+    kind = "shared" if shared else "static"
     raise NoxPyError(
         "NPY-E-CODEGEN",
-        f"Native build for {comp_name!r} did not produce expected static library for artifact {artifact!r} in {search_dir}",
+        f"Native build for {comp_name!r} did not produce expected {kind} library for artifact {artifact!r} in {search_dir}",
     )
+
+
+def _stage_bundled_shared_lib(
+    src_lib: Path,
+    *,
+    stage_dir: Path,
+    libs_dir_name: str,
+    link_search_dir: Path | None = None,
+) -> tuple[Path, Path]:
+    """Copy a shared library into `stage_dir`, rewrite its loader ID on macOS, and return `(staged_lib, link_target)`."""
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged = stage_dir / src_lib.name
+    shutil.copy2(src_lib, staged)
+    os.chmod(staged, 0o755)
+
+    if sys.platform == "darwin":
+        res_id = subprocess.run(
+            ["install_name_tool", "-id", f"@loader_path/{libs_dir_name}/{staged.name}", str(staged)],
+            capture_output=True,
+            text=True,
+        )
+        if res_id.returncode != 0:
+            raise NoxPyError(
+                "NPY-E-ABI",
+                f"install_name_tool -id failed for {staged.name}:\n{res_id.stderr.strip() or res_id.stdout.strip()}",
+            )
+        subprocess.run(["codesign", "--force", "--sign", "-", str(staged)], capture_output=True, text=True)
+        return staged, staged
+
+    if sys.platform == "win32":
+        import_lib = staged.with_suffix(".lib")
+        if not import_lib.is_file() and link_search_dir is not None:
+            for cand in (
+                link_search_dir / import_lib.name,
+                *sorted(link_search_dir.rglob(f"{staged.stem}.lib")),
+            ):
+                if cand.is_file():
+                    return staged, cand
+        return staged, (import_lib if import_lib.is_file() else staged)
+
+    return staged, staged
+
+
+def finalize_extension_loader_paths(
+    so_path: Path,
+    bundled_libs: tuple[Path, ...],
+    libs_dir_name: str,
+) -> None:
+    """Ensure macOS extension dependencies pointing to bundled libraries resolve via `@loader_path/<libs_dir_name>/`."""
+    if not bundled_libs or sys.platform != "darwin":
+        return
+
+    bundled_names = {p.name for p in bundled_libs}
+    otool = subprocess.run(["otool", "-L", str(so_path)], capture_output=True, text=True)
+    if otool.returncode != 0:
+        return
+
+    changed = False
+    for line in otool.stdout.splitlines()[1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        dep = stripped.split(" (", 1)[0].strip()
+        dep_name = Path(dep).name
+        expected_ref = f"@loader_path/{libs_dir_name}/{dep_name}"
+        if dep_name in bundled_names and dep != expected_ref:
+            res = subprocess.run(
+                ["install_name_tool", "-change", dep, expected_ref, str(so_path)],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                raise NoxPyError(
+                    "NPY-E-ABI",
+                    f"install_name_tool -change failed for {dep!r}:\n{res.stderr.strip() or res.stdout.strip()}",
+                )
+            changed = True
+
+    if changed:
+        subprocess.run(["codesign", "--force", "--sign", "-", str(so_path)], capture_output=True, text=True)
 
 
 def _zig_darwin_target() -> list[str]:
@@ -201,10 +303,11 @@ def _compile_zig(
     *,
     work_dir: Path,
     release: bool,
-) -> Path:
+) -> tuple[Path, Path | None]:
     zig = _find_tool("zig", comp.name, extra_paths=(Path("/opt/homebrew/opt/zig@0.16/bin/zig"),))
     artifact = comp.artifact or comp.name
     opt_mode = "ReleaseFast" if release else "Debug"
+    want_shared = comp.linkage == "bundled"
 
     if comp.source_dir is not None and (root / comp.source_dir / "build.zig").is_file():
         src_dir = (root / comp.source_dir).resolve()
@@ -225,7 +328,7 @@ def _compile_zig(
             arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
             cmd.append(f"-Dtarget={arch}-macos.14.0")
         _run_build_cmd(cmd, cwd=src_dir, env=None, label=f"Zig build for {comp.name!r}", loc_path=src_dir / "build.zig")
-        return _find_built_static_lib(prefix_dir, artifact, comp.name)
+        return _find_built_lib(prefix_dir, artifact, comp.name, shared=want_shared), prefix_dir
 
     if len(comp.sources) != 1:
         raise NoxPyError(
@@ -236,13 +339,17 @@ def _compile_zig(
     if not src_path.is_file():
         raise NoxPyError("NPY-E-CONFIG", f"Zig source file not found for {comp.name!r}: {comp.sources[0]}")
 
-    lib_name = f"{artifact}.lib" if sys.platform == "win32" else f"lib{artifact}.a"
-    out_lib = work_dir / lib_name
+    out_name = (
+        (f"lib{artifact}.dylib" if sys.platform == "darwin" else (f"{artifact}.dll" if sys.platform == "win32" else f"lib{artifact}.so"))
+        if want_shared
+        else (f"{artifact}.lib" if sys.platform == "win32" else f"lib{artifact}.a")
+    )
+    out_lib = work_dir / out_name
     cache_dir = work_dir / f"zig_cache_{comp.name}"
     cmd = [
         zig,
         "build-lib",
-        "-static",
+        *(["-dynamic"] if want_shared else ["-static"]),
         "-fPIC",
         "-O",
         opt_mode,
@@ -259,7 +366,7 @@ def _compile_zig(
     _run_build_cmd(cmd, cwd=root, env=None, label=f"zig build-lib for {comp.name!r}", loc_path=src_path)
     if not out_lib.is_file():
         raise NoxPyError("NPY-E-CODEGEN", f"zig build-lib did not emit {out_lib}")
-    return out_lib
+    return out_lib, work_dir
 
 
 def _compile_cmake(
@@ -268,7 +375,7 @@ def _compile_cmake(
     *,
     work_dir: Path,
     release: bool,
-) -> Path:
+) -> tuple[Path, Path]:
     assert comp.source_dir is not None
     cmake = _find_tool("cmake", comp.name)
     src_dir = (root / comp.source_dir).resolve()
@@ -277,6 +384,7 @@ def _compile_cmake(
 
     build_dir = work_dir / f"cmake_{comp.name}"
     cfg_type = "Release" if release else "Debug"
+    want_shared = comp.linkage == "bundled"
     configure_cmd = [
         cmake,
         "-S",
@@ -287,7 +395,7 @@ def _compile_cmake(
         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
         "-DCMAKE_C_VISIBILITY_PRESET=hidden",
         "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
-        "-DBUILD_SHARED_LIBS=OFF",
+        f"-DBUILD_SHARED_LIBS={'ON' if want_shared else 'OFF'}",
         *(["-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"] if sys.platform == "darwin" else []),
         *comp.cmake_args,
     ]
@@ -305,7 +413,7 @@ def _compile_cmake(
         label=f"CMake build for {comp.name!r}",
         loc_path=src_dir / "CMakeLists.txt",
     )
-    return _find_built_static_lib(build_dir, comp.artifact or comp.name, comp.name)
+    return _find_built_lib(build_dir, comp.artifact or comp.name, comp.name, shared=want_shared), build_dir
 
 
 def _compile_cargo(
@@ -314,7 +422,7 @@ def _compile_cargo(
     *,
     work_dir: Path,
     release: bool,
-) -> Path:
+) -> tuple[Path, Path]:
     assert comp.source_dir is not None
     cargo = _find_tool("cargo", comp.name, extra_paths=(Path.home() / ".cargo" / "bin" / "cargo",))
     src_dir = (root / comp.source_dir).resolve()
@@ -336,7 +444,7 @@ def _compile_cargo(
     _run_build_cmd(cmd, cwd=src_dir, env=env, label=f"Cargo build for {comp.name!r}", loc_path=manifest)
 
     profile_dir = target_dir / ("release" if release else "debug")
-    return _find_built_static_lib(profile_dir, comp.artifact or comp.name, comp.name)
+    return _find_built_lib(profile_dir, comp.artifact or comp.name, comp.name, shared=(comp.linkage == "bundled")), profile_dir
 
 
 def compile_native_components(
@@ -346,14 +454,19 @@ def compile_native_components(
     cc: str,
     work_dir: Path,
     release: bool,
+    libs_dir_name: str = "native.libs",
 ) -> NativeLinkInputs:
-    """Compile `[tool.noxpy.native]` components (C, C++, Zig, CMake, Cargo) and gather link inputs."""
+    """Compile `[tool.noxpy.native]` components, stage bundled shared libraries, and gather link inputs."""
     if not native_cfg.enabled or not native_cfg.components:
         return NativeLinkInputs()
 
     root = proj_root.resolve()
+    stage_dir = work_dir / "bundled"
+
     object_files: list[Path] = []
     static_libs: list[Path] = []
+    link_shared_libs: list[Path] = []
+    bundled_libs: list[Path] = []
     library_dirs: list[Path] = []
     libraries: list[str] = []
     frameworks: list[str] = []
@@ -361,11 +474,24 @@ def compile_native_components(
     seen_lib_dirs: set[Path] = set()
     seen_libs: set[str] = set()
     seen_fws: set[str] = set()
+    seen_bundled: set[str] = set()
 
     def _add_lib(lib_name: str) -> None:
         if lib_name not in seen_libs:
             seen_libs.add(lib_name)
             libraries.append(lib_name)
+
+    def _add_bundled(src_lib: Path, search_dir: Path | None = None) -> None:
+        staged, link_tgt = _stage_bundled_shared_lib(
+            src_lib,
+            stage_dir=stage_dir,
+            libs_dir_name=libs_dir_name,
+            link_search_dir=search_dir,
+        )
+        if staged.name not in seen_bundled:
+            seen_bundled.add(staged.name)
+            bundled_libs.append(staged)
+        link_shared_libs.append(link_tgt)
 
     for comp in native_cfg.components:
         if comp.build_system == "direct" and comp.language in ("c", "cpp"):
@@ -374,11 +500,23 @@ def compile_native_components(
             for alib in auto_libs:
                 _add_lib(alib)
         elif comp.build_system == "zig" or (comp.build_system == "direct" and comp.language == "zig"):
-            static_libs.append(_compile_zig(root, comp, work_dir=work_dir, release=release))
+            built, search_dir = _compile_zig(root, comp, work_dir=work_dir, release=release)
+            if comp.linkage == "bundled":
+                _add_bundled(built, search_dir)
+            else:
+                static_libs.append(built)
         elif comp.build_system == "cmake":
-            static_libs.append(_compile_cmake(root, comp, work_dir=work_dir, release=release))
+            built, search_dir = _compile_cmake(root, comp, work_dir=work_dir, release=release)
+            if comp.linkage == "bundled":
+                _add_bundled(built, search_dir)
+            else:
+                static_libs.append(built)
         elif comp.build_system == "cargo":
-            static_libs.append(_compile_cargo(root, comp, work_dir=work_dir, release=release))
+            built, search_dir = _compile_cargo(root, comp, work_dir=work_dir, release=release)
+            if comp.linkage == "bundled":
+                _add_bundled(built, search_dir)
+            else:
+                static_libs.append(built)
 
         for slib_rel in comp.static_libs:
             slib_path = (root / slib_rel).resolve()
@@ -389,6 +527,16 @@ def compile_native_components(
                     location=DiagnosticLocation(file=str(slib_path)),
                 )
             static_libs.append(slib_path)
+
+        for sh_rel in comp.shared_libs:
+            sh_path = (root / sh_rel).resolve()
+            if not sh_path.is_file():
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Native shared library not found for {comp.name!r}: {sh_rel}",
+                    location=DiagnosticLocation(file=str(sh_path)),
+                )
+            _add_bundled(sh_path, sh_path.parent)
 
         for ldir_rel in comp.library_dirs:
             ldir_path = (root / ldir_rel).resolve()
@@ -413,6 +561,8 @@ def compile_native_components(
     return NativeLinkInputs(
         object_files=tuple(object_files),
         static_libs=tuple(static_libs),
+        link_shared_libs=tuple(link_shared_libs),
+        bundled_libs=tuple(bundled_libs),
         library_dirs=tuple(library_dirs),
         libraries=tuple(libraries),
         frameworks=tuple(frameworks),

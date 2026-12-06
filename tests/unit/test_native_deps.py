@@ -183,6 +183,16 @@ source-dir = "native"
 cmake-args = ["-DCMAKE_C_COMPILER=/tmp/evil;rm"]
 thread-safety = "thread-safe"
 """),
+            ("path traversal in shared-libs", """
+[tool.noxpy.native]
+enabled = true
+[[tool.noxpy.native.components]]
+name = "bad_sh"
+language = "c"
+linkage = "bundled"
+shared-libs = ["../libevil.dylib"]
+thread-safety = "thread-safe"
+"""),
             ("duplicate component name", """
 [tool.noxpy.native]
 enabled = true
@@ -290,6 +300,34 @@ thread-safety = "thread-safe"
             rs_lib.write_text("#[no_mangle] pub extern \"C\" fn f() -> i64 { 2 }\n", encoding="utf-8")
             k2 = collect_native_cache_inputs(root, cfg.native)
             self.assertNotEqual(k1, k2)
+
+    def test_bundled_shared_libs_config_and_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "libs").mkdir()
+            shlib = root / "libs" / "libdemo.dylib"
+            shlib.write_bytes(b"v1")
+            pp = _write_minimal_proj(
+                root,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "demo_dyn"
+language = "c"
+linkage = "bundled"
+shared-libs = ["libs/libdemo.dylib"]
+thread-safety = "thread-safe"
+""",
+            )
+            cfg = load_pyproject(pp)
+            self.assertEqual(cfg.native.components[0].linkage, "bundled")
+            self.assertEqual(cfg.native.components[0].shared_libs, ("libs/libdemo.dylib",))
+            c1 = collect_native_cache_inputs(root, cfg.native)
+            shlib.write_bytes(b"v2")
+            c2 = collect_native_cache_inputs(root, cfg.native)
+            self.assertNotEqual(c1, c2)
 
 
 if __name__ == "__main__":

@@ -7,9 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
-from noxpy.build import _compute_cache_key  # noqa: E402
+from noxpy.build import _compute_cache_key, _validate_native_policy_ir  # noqa: E402
 from noxpy.config import load_pyproject, native_component_matches_platform, resolve_native_thread_policy  # noqa: E402
 from noxpy.errors import NoxPyError  # noqa: E402
+from noxpy.ir import ConstructorIR, ExportedClassIR, ExportedFunctionIR, MethodIR, ModuleIR, SourceSpan  # noqa: E402
 from noxpy.native_deps import collect_native_cache_inputs  # noqa: E402
 
 
@@ -427,6 +428,80 @@ sources = ["native/mac/ui.m"]
             with self.assertRaises(NoxPyError) as ctx:
                 load_pyproject(bad_plat)
             self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
+
+    def test_async_exports_rejected_for_serialized_and_main_thread_only_policies(self) -> None:
+        span = SourceSpan(file="src/lib.nox", line=1, column=1)
+        async_fn = ExportedFunctionIR(
+            export_id="fn:bg_op",
+            name="bg_op",
+            c_symbol="c_bg_op",
+            params=(),
+            return_type="int",
+            return_marshal="scalar",
+            doc=None,
+            thread_policy="concurrent",
+            span=span,
+            is_async=True,
+        )
+        ir_fn = ModuleIR(
+            schema_version=2,
+            compiler_name="noxc",
+            compiler_version="2.2.137",
+            compiler_commit="0" * 40,
+            module_name="natdemo",
+            leaf_name="natdemo",
+            source="src/lib.nox",
+            abi="abi3t",
+            free_threaded=True,
+            functions=(async_fn,),
+        )
+        async_cls = ExportedClassIR(
+            export_id="cls:Worker",
+            name="Worker",
+            doc=None,
+            thread_policy="instance_locked",
+            constructor=ConstructorIR(c_symbol="c_new", params=(), doc=None),
+            methods=(
+                MethodIR(
+                    name="step",
+                    method_kind="instance",
+                    has_self=True,
+                    c_symbol="c_step",
+                    params=(),
+                    return_type="int",
+                    return_marshal="scalar",
+                    doc=None,
+                    thread_policy="instance_locked",
+                    is_async=True,
+                    span=span,
+                ),
+            ),
+            span=span,
+        )
+        ir_cls = ModuleIR(
+            schema_version=2,
+            compiler_name="noxc",
+            compiler_version="2.2.137",
+            compiler_commit="0" * 40,
+            module_name="natdemo",
+            leaf_name="natdemo",
+            source="src/lib.nox",
+            abi="abi3t",
+            free_threaded=True,
+            functions=(),
+            classes=(async_cls,),
+        )
+
+        # Allowed when thread-safe
+        _validate_native_policy_ir(ir_fn, "thread-safe", 0)
+        _validate_native_policy_ir(ir_cls, "thread-safe", 0)
+
+        # Rejected for serialized & main-thread-only (functions and methods)
+        for policy_name, code in (("serialized", 1), ("main-thread-only", 2)):
+            for ir_obj in (ir_fn, ir_cls):
+                with self.assertRaises(NoxPyError) as ctx:
+                    _validate_native_policy_ir(ir_obj, policy_name, code)
+                self.assertEqual(ctx.exception.code, "NPY-E-THREAD")
 
 
 if __name__ == "__main__":

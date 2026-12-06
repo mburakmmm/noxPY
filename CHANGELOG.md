@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a7] — 2026-12-06 (Phase 8.5b: Fail-Closed Async Policy Gate & Reentrancy Stack Cap)
+
+### Fixed & Hardened
+- **Fail-closed async guard for non-`thread-safe` native modules:** Added compile-time `_validate_native_policy_ir()` (`NPY-E-THREAD`) in [`python/noxpy/build.py`](python/noxpy/build.py) and runtime check in `noxpy_async_op_prepare()` (`RuntimeError`) in [`native/cpython/noxpy_shim.c`](native/cpython/noxpy_shim.c) forbidding `async` exports when any active native component uses `"serialized"` or `"main-thread-only"`.
+- **Fail-closed serialized reentrancy depth cap:** Raised `NOXPY_SERIAL_STACK_CAP` from `8` to `32` and made `noxpy_module_lease_acquire()` raise `RuntimeError` cleanly if nesting depth reaches the cap rather than silently skipping stack tracking.
+
 ## [0.7.0a6] — 2026-12-06 (Fix Linux Bundled `$ORIGIN` Library Staging Path)
 
 ### Fixed

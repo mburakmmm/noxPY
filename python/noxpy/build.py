@@ -559,6 +559,21 @@ def _compute_cache_key(
     return h.hexdigest()
 
 
+def _validate_native_policy_ir(ir: ModuleIR, policy_name: str, policy_code: int) -> None:
+    """Reject async native exports when runtime policy cannot safely outlive module lease."""
+    if policy_code == 0:
+        return
+    has_async = any(fn.is_async for fn in ir.functions) or any(
+        m.is_async for cls in ir.classes for m in cls.methods
+    )
+    if has_async:
+        raise NoxPyError(
+            "NPY-E-THREAD",
+            f"Async exports are forbidden when native thread-safety={policy_name!r}; "
+            "only 'thread-safe' native components may export async functions or methods",
+        )
+
+
 def _compile_and_audit_extension(
     proj_root: Path,
     cfg: NoxPyProjectConfig,
@@ -624,6 +639,7 @@ def _compile_and_audit_extension(
 
     py_inc = _find_python_abi3t_include()
     ir = inspect_module_ir(proj_root, cfg, noxc_path=noxc_p)
+    _validate_native_policy_ir(ir, policy_name, policy_code)
     c_src = generate_c_adapter(ir)
     pyi_src = generate_pyi(ir) if cfg.generate_stubs else None
 

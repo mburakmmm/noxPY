@@ -850,7 +850,7 @@ int noxpy_module_state_clear(NoxPyModuleState *st) {
     return 0;
 }
 
-#define NOXPY_SERIAL_STACK_CAP 8
+#define NOXPY_SERIAL_STACK_CAP 32
 static NOXPY_THREAD_LOCAL const NoxPyModuleState *g_noxpy_serial_stack[NOXPY_SERIAL_STACK_CAP];
 static NOXPY_THREAD_LOCAL int g_noxpy_serial_depth = 0;
 
@@ -910,6 +910,12 @@ int noxpy_module_lease_acquire(NoxPyModuleState *st) {
             PyErr_SetString(
                 PyExc_RuntimeError,
                 "noxpy: reentrant call into serialized native module is forbidden (prevents deadlock)");
+            return -1;
+        }
+        if (g_noxpy_serial_depth >= NOXPY_SERIAL_STACK_CAP) {
+            PyErr_SetString(
+                PyExc_RuntimeError,
+                "noxpy: serialized native module call nesting depth exceeded (max 32)");
             return -1;
         }
         Py_BEGIN_ALLOW_THREADS
@@ -4304,6 +4310,12 @@ int noxpy_async_op_prepare(
     NoxPyModuleState *st = (NoxPyModuleState *)PyModule_GetState(module);
     if (!st || !st->async_op_type) {
         PyErr_SetString(PyExc_RuntimeError, "noxpy: module async runtime is not initialized");
+        return -1;
+    }
+    if (st->native_thread_policy != NOXPY_NATIVE_POLICY_THREAD_SAFE) {
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "noxpy: async execution is forbidden for non-thread-safe native modules ('serialized'/'main-thread-only')");
         return -1;
     }
     noxpy_module_drain_retired(st, 1);

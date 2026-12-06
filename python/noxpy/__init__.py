@@ -14,7 +14,7 @@ from .ir import (
     parse_upstream_metadata_json,
 )
 
-__version__ = "0.7.0a6"
+__version__ = "0.7.0a7"
 
 __all__ = [
     "__version__",

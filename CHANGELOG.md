@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a4] — 2026-12-06 (Phase 8: Universal Native Dependency Integration)
+
+### Added
+- **Multi-language & build-system native integration (Phases 8A, 8C, 8H):** Added `[tool.noxpy.native]` schema v1 (`python/noxpy/config.py`) and adapters (`python/noxpy/native_deps.py`) for direct C/C++/Objective-C/Objective-C++ (`-fobjc-arc` + Apple `-framework` flags), Zig (`build-lib` / `build.zig`), CMake, and Cargo (`staticlib` / bundled shared libs), with OS filtering (`platforms = ["darwin" | "linux" | "win32"]`).
+- **Portable shared-library bundling & ABI audit hardening (Phases 8D, 8F):** Added bundled `.dylib`/`.so`/`.dll` staging into `<dist>.libs/`, macOS `@loader_path` and Linux `$ORIGIN/` rpath rewriting, ELF `=> not found` + `RUNPATH` checks, `audit_wheel_archive()`, `noxpy audit <whl> [--json]` CLI command, native-aware CI release templates (`python/noxpy/ci_templates.py`), and expanded Linux/macOS/Windows CI gates.
+- **Native thread-safety runtime enforcement (Phase 8E):** Added `serialized` (GIL-releasing per-module mutex) and `main-thread-only` enforcement in `native/cpython/noxpy_shim.c` (`native/include/noxpy_abi.h` & `_native/`) and `resolve_native_thread_policy()`.
+- **Ecosystem pilots & desktop guide (Phases 8G, 8H):** Added `Cipher` full OpenSSL EVP (`HS256`/`HS384`/`HS512`/`EdDSA`/`RS256`/`PS256`/`ES256`), `Prism` static JPEG/WebP codecs, and `Vela` macOS Objective-C AppKit/WKWebView (`main-thread-only`) E2E pilots plus [`docs/architecture/desktop-ui-integration.md`](docs/architecture/desktop-ui-integration.md) and [`ADR-0011`](docs/adr/0011-universal-native-dependency-integration.md).
+
 ## [0.7.0a3] — 2026-12-05 (PEP 621 Metadata & PyPI README Support)
 
 ### Added & Fixed

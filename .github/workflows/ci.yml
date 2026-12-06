@@ -374,7 +374,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           & "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase8a_native_c_shim.py tests/packaging/test_phase8e_thread_policies.py -v
-          if ($LASTEXITCODE -ne 0) { throw "Windows Phase 8 native tests failed (exit $LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "Windows Phase 8 native tests (3.15 abi3) failed (exit $LASTEXITCODE)" }
+          & "${{ steps.py_ft.outputs.python-path }}" -m unittest tests/packaging/test_phase8a_native_c_shim.py tests/packaging/test_phase8e_thread_policies.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Windows Phase 8 native tests (3.15t abi3t) failed (exit $LASTEXITCODE)" }
 
   ci-summary:
     name: CI Gate Summary

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,10 +53,16 @@ REQUIRE_NATIVE = os.environ.get("NOXPY_REQUIRE_NATIVE") == "1"
 
 
 def _run_dual_mode(wheel_path: Path, verify_script: str) -> None:
-    assert UV is not None and PY315T is not None
+    assert UV is not None
+    if sys.platform == "win32":
+        is_ft = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+        targets = (("win-ft" if is_ft else "win-gil", sys.executable, "0" if is_ft else "1"),)
+    else:
+        assert PY315T is not None
+        targets = (("3.15", sys.executable, "1"), ("3.15t", PY315T, "0"))
     with tempfile.TemporaryDirectory(prefix="noxpy-p8e-venv-") as td:
         tmp = Path(td)
-        for label, py_exe, expect_gil in (("3.15", sys.executable, "1"), ("3.15t", PY315T, "0")):
+        for label, py_exe, expect_gil in targets:
             vdir = tmp / f"venv-{label}"
             subprocess.run([UV, "venv", "--python", py_exe, str(vdir)], check=True, capture_output=True)
             vpy = vdir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
@@ -65,7 +72,8 @@ def _run_dual_mode(wheel_path: Path, verify_script: str) -> None:
                 capture_output=True,
             )
             env = os.environ.copy()
-            env["PATH"] = ""
+            if sys.platform != "win32":
+                env["PATH"] = ""
             res = subprocess.run([str(vpy), "-c", verify_script, expect_gil], env=env, capture_output=True, text=True)
             if res.returncode != 0:
                 raise AssertionError(

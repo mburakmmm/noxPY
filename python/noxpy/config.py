@@ -28,8 +28,36 @@ ALLOWED_TOOL_KEYS = frozenset(
         "specialize",
         "strict-export",
         "publish",
+        "native",
     }
 )
+
+ALLOWED_NATIVE_KEYS = frozenset({"schema-version", "enabled", "components"})
+ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
+    {
+        "name",
+        "language",
+        "sources",
+        "include-dirs",
+        "static-libs",
+        "defines",
+        "cflags",
+        "libraries",
+        "library-dirs",
+        "frameworks",
+        "linkage",
+        "thread-safety",
+    }
+)
+ALLOWED_NATIVE_LANGUAGES = frozenset({"c"})
+ALLOWED_NATIVE_LINKAGES = frozenset({"static", "system"})
+ALLOWED_NATIVE_THREAD_SAFETY = frozenset({"thread-safe", "serialized", "main-thread-only"})
+NATIVE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.:/+@-]*)?$")
+NATIVE_LIB_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+NATIVE_FRAMEWORK_RE = re.compile(r"^[A-Za-z0-9_]+$")
+NATIVE_CFLAG_RE = re.compile(r"^-[A-Za-z0-9_=+.:/-]+$")
+DISALLOWED_CFLAG_EXACT = frozenset({"-o", "-c", "-E", "-S"})
+DISALLOWED_CFLAG_PREFIXES = ("-Wl,", "-Xlinker", "-I", "-L", "-l", "@", "-F")
 
 ALLOWED_PUBLISH_KEYS = frozenset(
     {
@@ -120,6 +148,29 @@ class PublishConfig:
 
 
 @dataclass(frozen=True)
+class NativeComponentConfig:
+    name: str
+    language: str = "c"
+    sources: tuple[str, ...] = ()
+    include_dirs: tuple[str, ...] = ()
+    static_libs: tuple[str, ...] = ()
+    defines: tuple[str, ...] = ()
+    cflags: tuple[str, ...] = ()
+    libraries: tuple[str, ...] = ()
+    library_dirs: tuple[str, ...] = ()
+    frameworks: tuple[str, ...] = ()
+    linkage: str = "static"
+    thread_safety: str = "thread-safe"
+
+
+@dataclass(frozen=True)
+class NativeConfig:
+    schema_version: int = 1
+    enabled: bool = False
+    components: tuple[NativeComponentConfig, ...] = ()
+
+
+@dataclass(frozen=True)
 class NoxPyProjectConfig:
     project_root: Path
     distribution_name: str
@@ -141,6 +192,7 @@ class NoxPyProjectConfig:
     specialize: tuple[str, ...] = ()
     strict_export: bool = False
     publish: PublishConfig = PublishConfig()
+    native: NativeConfig = NativeConfig()
 
 
 def _parse_requires_python_floor(spec: str, loc: DiagnosticLocation) -> tuple[int, int]:
@@ -479,6 +531,192 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             require_attestation=req_att,
         )
 
+    native_raw = noxpy_tbl.get("native")
+    native_cfg = NativeConfig()
+    if native_raw is not None:
+        if not isinstance(native_raw, dict):
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.native] must be a TOML table", location=loc)
+        unknown_nat = sorted(set(native_raw.keys()) - ALLOWED_NATIVE_KEYS)
+        if unknown_nat:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                f"Unknown [tool.noxpy.native] keys: {', '.join(unknown_nat)}",
+                location=loc,
+            )
+
+        nat_sv = native_raw.get("schema-version", 1)
+        if isinstance(nat_sv, bool) or not isinstance(nat_sv, int) or nat_sv != 1:
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.native].schema-version must be 1", location=loc)
+
+        nat_enabled = native_raw.get("enabled", False)
+        if not isinstance(nat_enabled, bool):
+            raise NoxPyError("NPY-E-CONFIG", "[tool.noxpy.native].enabled must be a boolean", location=loc)
+
+        comps_raw = native_raw.get("components", [])
+        if not isinstance(comps_raw, list) or not all(isinstance(c, dict) for c in comps_raw):
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.native].components must be a list of tables",
+                location=loc,
+            )
+
+        def _parse_comp_paths(comp_tbl: dict, comp_name: str, key: str) -> tuple[str, ...]:
+            raw_list = comp_tbl.get(key)
+            if raw_list is None:
+                return ()
+            if not isinstance(raw_list, list) or not all(isinstance(x, str) and x.strip() for x in raw_list):
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"native.components[{comp_name!r}].{key} must be a list of non-empty strings",
+                    location=loc,
+                )
+            resolved_rels: list[str] = []
+            for item in raw_list:
+                rp = _resolve_safe_relpath(project_root, item.strip(), f"native.{comp_name}.{key}", loc)
+                resolved_rels.append(rp.relative_to(project_root.resolve()).as_posix())
+            return tuple(resolved_rels)
+
+        def _parse_comp_tokens(
+            comp_tbl: dict,
+            comp_name: str,
+            key: str,
+            pattern: re.Pattern[str],
+            *,
+            cflag_mode: bool = False,
+        ) -> tuple[str, ...]:
+            raw_list = comp_tbl.get(key)
+            if raw_list is None:
+                return ()
+            if not isinstance(raw_list, list) or not all(isinstance(x, str) and x.strip() for x in raw_list):
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"native.components[{comp_name!r}].{key} must be a list of non-empty strings",
+                    location=loc,
+                )
+            out_tokens: list[str] = []
+            for item in raw_list:
+                tok = item.strip()
+                if not pattern.match(tok):
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Disallowed token in native.components[{comp_name!r}].{key}: {tok!r}",
+                        location=loc,
+                    )
+                if cflag_mode and (tok in DISALLOWED_CFLAG_EXACT or tok.startswith(DISALLOWED_CFLAG_PREFIXES)):
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Unsafe compiler flag in native.components[{comp_name!r}].cflags: {tok!r}",
+                        location=loc,
+                    )
+                out_tokens.append(tok)
+            return tuple(out_tokens)
+
+        seen_comp_names: set[str] = set()
+        parsed_comps: list[NativeComponentConfig] = []
+        for idx, comp_tbl in enumerate(comps_raw):
+            unknown_ck = sorted(set(comp_tbl.keys()) - ALLOWED_NATIVE_COMPONENT_KEYS)
+            if unknown_ck:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Unknown [[tool.noxpy.native.components]] keys at index {idx}: {', '.join(unknown_ck)}",
+                    location=loc,
+                )
+            comp_name = comp_tbl.get("name")
+            if not isinstance(comp_name, str) or not IDENT_RE.match(comp_name.strip()):
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Invalid native component name at index {idx}: {comp_name!r}",
+                    location=loc,
+                )
+            comp_name = comp_name.strip()
+            if comp_name in seen_comp_names:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Duplicate native component name: {comp_name!r}",
+                    location=loc,
+                )
+            seen_comp_names.add(comp_name)
+
+            lang = comp_tbl.get("language", "c")
+            if not isinstance(lang, str) or lang.strip() not in ALLOWED_NATIVE_LANGUAGES:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Unsupported native component language for {comp_name!r}: {lang!r} (Phase 8A supports 'c')",
+                    location=loc,
+                )
+            lang = lang.strip()
+
+            linkage = comp_tbl.get("linkage", "static")
+            if not isinstance(linkage, str) or linkage.strip() not in ALLOWED_NATIVE_LINKAGES:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Invalid linkage for {comp_name!r}: {linkage!r} (expected 'static' or 'system')",
+                    location=loc,
+                )
+            linkage = linkage.strip()
+
+            tsafe = comp_tbl.get("thread-safety")
+            if not isinstance(tsafe, str) or tsafe.strip() not in ALLOWED_NATIVE_THREAD_SAFETY:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"native.components[{comp_name!r}].thread-safety is required and must be one of {sorted(ALLOWED_NATIVE_THREAD_SAFETY)}",
+                    location=loc,
+                )
+            tsafe = tsafe.strip()
+
+            sources = _parse_comp_paths(comp_tbl, comp_name, "sources")
+            include_dirs = _parse_comp_paths(comp_tbl, comp_name, "include-dirs")
+            static_libs = _parse_comp_paths(comp_tbl, comp_name, "static-libs")
+            library_dirs = _parse_comp_paths(comp_tbl, comp_name, "library-dirs")
+            defines = _parse_comp_tokens(comp_tbl, comp_name, "defines", NATIVE_DEFINE_RE)
+            cflags = _parse_comp_tokens(comp_tbl, comp_name, "cflags", NATIVE_CFLAG_RE, cflag_mode=True)
+            libraries = _parse_comp_tokens(comp_tbl, comp_name, "libraries", NATIVE_LIB_RE)
+            frameworks = _parse_comp_tokens(comp_tbl, comp_name, "frameworks", NATIVE_FRAMEWORK_RE)
+
+            if not sources and not static_libs:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Native component {comp_name!r} must declare at least one entry in 'sources' or 'static-libs'",
+                    location=loc,
+                )
+
+            if nat_enabled and free_threaded and tsafe != "thread-safe":
+                raise NoxPyError(
+                    "NPY-E-THREAD",
+                    f"Free-threaded export refuses native component {comp_name!r} with thread-safety={tsafe!r}; only 'thread-safe' components are permitted in Phase 8A",
+                    location=loc,
+                )
+
+            parsed_comps.append(
+                NativeComponentConfig(
+                    name=comp_name,
+                    language=lang,
+                    sources=sources,
+                    include_dirs=include_dirs,
+                    static_libs=static_libs,
+                    defines=defines,
+                    cflags=cflags,
+                    libraries=libraries,
+                    library_dirs=library_dirs,
+                    frameworks=frameworks,
+                    linkage=linkage,
+                    thread_safety=tsafe,
+                )
+            )
+
+        if nat_enabled and not parsed_comps:
+            raise NoxPyError(
+                "NPY-E-CONFIG",
+                "[tool.noxpy.native].enabled = true requires at least one [[tool.noxpy.native.components]] entry",
+                location=loc,
+            )
+
+        native_cfg = NativeConfig(
+            schema_version=1,
+            enabled=nat_enabled,
+            components=tuple(parsed_comps),
+        )
+
     return NoxPyProjectConfig(
         project_root=project_root,
         distribution_name=dist_name,
@@ -500,4 +738,5 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
         specialize=specialize,
         strict_export=strict_export,
         publish=publish_cfg,
+        native=native_cfg,
     )

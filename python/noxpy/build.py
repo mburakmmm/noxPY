@@ -29,6 +29,7 @@ from .config import DIST_NAME_RE, NoxPyProjectConfig, load_pyproject
 from .errors import DiagnosticLocation, NoxPyError
 from .ir import IDENT_RE, ModuleIR, parse_upstream_metadata_json
 from .lockfile import compute_lock_digest
+from .native_deps import collect_native_cache_inputs, compile_native_components
 
 
 @dataclass(frozen=True)
@@ -524,6 +525,7 @@ def _compute_cache_key(
     release: bool,
     plat_tag: str,
     abi_tag: str = "abi3.abi3t",
+    native_inputs: tuple[tuple[str, bytes], ...] = (),
 ) -> str:
     h = hashlib.sha256()
     parts: list[bytes] = [
@@ -546,6 +548,9 @@ def _compute_cache_key(
     for rel_path, src_bytes in sorted(nox_sources):
         parts.append(rel_path.encode("utf-8"))
         parts.append(src_bytes)
+    for rel_path, nat_bytes in sorted(native_inputs):
+        parts.append(f"native:{rel_path}".encode("utf-8"))
+        parts.append(nat_bytes)
     for part in parts:
         h.update(len(part).to_bytes(8, "little"))
         h.update(part)
@@ -570,6 +575,8 @@ def _compile_and_audit_extension(
     plat_tag = compute_platform_tag()
     abi_tag, _ = _wheel_abi_tags(plat_tag)
 
+    native_inputs = collect_native_cache_inputs(proj_root, cfg.native)
+
     cache_key = _compute_cache_key(
         noxc_sha=noxc_sha,
         noxrt_sha=noxrt_sha,
@@ -582,6 +589,7 @@ def _compile_and_audit_extension(
         release=release,
         plat_tag=plat_tag,
         abi_tag=abi_tag,
+        native_inputs=native_inputs,
     )
     cache_root = proj_root / ".noxpy-cache"
     cache_entry = cache_root / cache_key
@@ -664,9 +672,23 @@ def _compile_and_audit_extension(
                     f"C compilation failed for {src_c.name}:\n{res_cc.stderr.strip() or res_cc.stdout.strip()}",
                 )
 
+        native_links = compile_native_components(
+            proj_root,
+            cfg.native,
+            cc=cc,
+            work_dir=work,
+            release=release,
+        )
+        extra_objs = [str(p) for p in (*native_links.object_files, *native_links.static_libs)]
+        extra_lib_dirs = [f"-L{d}" for d in native_links.library_dirs]
+        extra_libs = [f"-l{lib}" for lib in native_links.libraries]
+
         if sys.platform == "darwin":
             exp_file = work / "exports.txt"
             exp_file.write_text(f"_PyModExport_{cfg.leaf_name}\n", encoding="utf-8")
+            fw_flags: list[str] = []
+            for fw in native_links.frameworks:
+                fw_flags.extend(["-framework", fw])
             link_cmd = [
                 cc,
                 "-mmacosx-version-min=14.0",
@@ -680,7 +702,11 @@ def _compile_and_audit_extension(
                 str(adapter_o),
                 str(shim_o),
                 str(nox_obj),
+                *extra_objs,
                 str(noxrt_p),
+                *extra_lib_dirs,
+                *extra_libs,
+                *fw_flags,
                 "-lm",
             ]
         elif sys.platform == "win32":
@@ -750,12 +776,15 @@ def _compile_and_audit_extension(
                 str(adapter_o),
                 str(shim_o),
                 str(nox_obj),
+                *extra_objs,
                 str(noxrt_p),
                 str(py3_lib),
                 f"-Wl,/EXPORT:PyModExport_{cfg.leaf_name}",
                 f"-Wl,/NODEFAULTLIB:{drop_lib}",
                 "-Wl,/NODEFAULTLIB:python315.lib",
                 "-Wl,/NODEFAULTLIB:python315t.lib",
+                *extra_lib_dirs,
+                *extra_libs,
                 "-lws2_32",
                 "-lcrypt32",
                 "-lbcrypt",
@@ -781,7 +810,10 @@ def _compile_and_audit_extension(
                 str(adapter_o),
                 str(shim_o),
                 str(nox_obj),
+                *extra_objs,
                 str(noxrt_p),
+                *extra_lib_dirs,
+                *extra_libs,
                 "-lm",
                 "-lpthread",
             ]

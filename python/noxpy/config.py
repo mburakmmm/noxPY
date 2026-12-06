@@ -37,6 +37,10 @@ ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
     {
         "name",
         "language",
+        "build-system",
+        "source-dir",
+        "artifact",
+        "cmake-args",
         "sources",
         "include-dirs",
         "static-libs",
@@ -49,12 +53,15 @@ ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
         "thread-safety",
     }
 )
-ALLOWED_NATIVE_LANGUAGES = frozenset({"c"})
+ALLOWED_NATIVE_LANGUAGES = frozenset({"c", "cpp", "zig", "rust", "mixed"})
+ALLOWED_NATIVE_BUILD_SYSTEMS = frozenset({"direct", "cmake", "zig", "cargo"})
 ALLOWED_NATIVE_LINKAGES = frozenset({"static", "system"})
 ALLOWED_NATIVE_THREAD_SAFETY = frozenset({"thread-safe", "serialized", "main-thread-only"})
 NATIVE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.:/+@-]*)?$")
 NATIVE_LIB_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 NATIVE_FRAMEWORK_RE = re.compile(r"^[A-Za-z0-9_]+$")
+NATIVE_ARTIFACT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+NATIVE_CMAKE_ARG_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.:/+@-]*$")
 NATIVE_CFLAG_RE = re.compile(r"^-[A-Za-z0-9_=+.:/-]+$")
 DISALLOWED_CFLAG_EXACT = frozenset({"-o", "-c", "-E", "-S"})
 DISALLOWED_CFLAG_PREFIXES = ("-Wl,", "-Xlinker", "-I", "-L", "-l", "@", "-F")
@@ -151,6 +158,10 @@ class PublishConfig:
 class NativeComponentConfig:
     name: str
     language: str = "c"
+    build_system: str = "direct"
+    source_dir: str | None = None
+    artifact: str | None = None
+    cmake_args: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()
     include_dirs: tuple[str, ...] = ()
     static_libs: tuple[str, ...] = ()
@@ -641,10 +652,44 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             if not isinstance(lang, str) or lang.strip() not in ALLOWED_NATIVE_LANGUAGES:
                 raise NoxPyError(
                     "NPY-E-CONFIG",
-                    f"Unsupported native component language for {comp_name!r}: {lang!r} (Phase 8A supports 'c')",
+                    f"Unsupported native component language for {comp_name!r}: {lang!r} (expected one of {sorted(ALLOWED_NATIVE_LANGUAGES)})",
                     location=loc,
                 )
             lang = lang.strip()
+
+            bsys = comp_tbl.get("build-system", "direct")
+            if not isinstance(bsys, str) or bsys.strip() not in ALLOWED_NATIVE_BUILD_SYSTEMS:
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"Unsupported build-system for {comp_name!r}: {bsys!r} (expected one of {sorted(ALLOWED_NATIVE_BUILD_SYSTEMS)})",
+                    location=loc,
+                )
+            bsys = bsys.strip()
+
+            source_dir: str | None = None
+            if "source-dir" in comp_tbl:
+                raw_sd = comp_tbl["source-dir"]
+                rp_sd = _resolve_safe_relpath(project_root, raw_sd, f"native.{comp_name}.source-dir", loc)
+                source_dir = rp_sd.relative_to(project_root.resolve()).as_posix()
+
+            artifact: str | None = None
+            if "artifact" in comp_tbl:
+                raw_art = comp_tbl["artifact"]
+                if not isinstance(raw_art, str) or not NATIVE_ARTIFACT_RE.match(raw_art.strip()):
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Invalid artifact stem for {comp_name!r}: {raw_art!r}",
+                        location=loc,
+                    )
+                artifact = raw_art.strip()
+
+            cmake_args = _parse_comp_tokens(comp_tbl, comp_name, "cmake-args", NATIVE_CMAKE_ARG_RE)
+            if cmake_args and bsys != "cmake":
+                raise NoxPyError(
+                    "NPY-E-CONFIG",
+                    f"native.components[{comp_name!r}].cmake-args requires build-system = 'cmake'",
+                    location=loc,
+                )
 
             linkage = comp_tbl.get("linkage", "static")
             if not isinstance(linkage, str) or linkage.strip() not in ALLOWED_NATIVE_LINKAGES:
@@ -673,17 +718,51 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             libraries = _parse_comp_tokens(comp_tbl, comp_name, "libraries", NATIVE_LIB_RE)
             frameworks = _parse_comp_tokens(comp_tbl, comp_name, "frameworks", NATIVE_FRAMEWORK_RE)
 
-            if not sources and not static_libs:
-                raise NoxPyError(
-                    "NPY-E-CONFIG",
-                    f"Native component {comp_name!r} must declare at least one entry in 'sources' or 'static-libs'",
-                    location=loc,
-                )
+            if bsys == "direct":
+                if lang not in {"c", "cpp", "zig"}:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} with build-system='direct' does not support language={lang!r}",
+                        location=loc,
+                    )
+                if not sources and not static_libs:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} must declare at least one entry in 'sources' or 'static-libs'",
+                        location=loc,
+                    )
+            elif bsys == "cmake":
+                if source_dir is None:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} with build-system='cmake' requires 'source-dir'",
+                        location=loc,
+                    )
+            elif bsys == "zig":
+                if source_dir is None and not sources:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} with build-system='zig' requires 'source-dir' or 'sources'",
+                        location=loc,
+                    )
+            elif bsys == "cargo":
+                if source_dir is None:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} with build-system='cargo' requires 'source-dir'",
+                        location=loc,
+                    )
+                if lang != "rust":
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Native component {comp_name!r} with build-system='cargo' requires language='rust', got {lang!r}",
+                        location=loc,
+                    )
 
             if nat_enabled and free_threaded and tsafe != "thread-safe":
                 raise NoxPyError(
                     "NPY-E-THREAD",
-                    f"Free-threaded export refuses native component {comp_name!r} with thread-safety={tsafe!r}; only 'thread-safe' components are permitted in Phase 8A",
+                    f"Free-threaded export refuses native component {comp_name!r} with thread-safety={tsafe!r}; only 'thread-safe' components are permitted until Phase 8E",
                     location=loc,
                 )
 
@@ -691,6 +770,10 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
                 NativeComponentConfig(
                     name=comp_name,
                     language=lang,
+                    build_system=bsys,
+                    source_dir=source_dir,
+                    artifact=artifact,
+                    cmake_args=cmake_args,
                     sources=sources,
                     include_dirs=include_dirs,
                     static_libs=static_libs,

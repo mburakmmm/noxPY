@@ -1,6 +1,6 @@
 # ADR-0011: Universal Native Dependency Integration (Phase 8)
 
-- **Status:** Accepted (Phase 8A implemented; Phase 8B–8H staged)
+- **Status:** Accepted (Phase 8A & 8C implemented; Phase 8B, 8D–8H staged)
 - **Date:** 2026-12-06
 - **Context:** Pure-Nox frameworks (`noxen`, `nova`, `pulse`, `rune`, `feather`, `chronos`, `atlas`) compile to single-object LLVM output and link cleanly with NoxPy's audited CPython `3.15+` `abi3t` shim (`noxpy_shim.c`) and `noxrt`. However, ecosystem packages that declare C/C++/Zig/CMake native shims via `extern def ... from "..."` and `nox.json` `"source": "c" | "mixed"` (starting with `cipher/native/cipher_openssl_shim.c`, `prism/native/`, and desktop frameworks `aura` / `vela`) cannot run those native codepaths in Python unless NoxPy also compiles, links, isolates, and audits external native components.
 
@@ -10,9 +10,9 @@
 
 | Phase | Scope | Status |
 |---|---|---|
-| **8A** | `[tool.noxpy.native]` schema v1 (`language = "c"`), C shim compilation (`-fPIC -fvisibility=hidden`), static lib/system lib/framework linking, fail-closed `thread-safety` policy, cache key hashing, `audit.py` single-export check | **Implementing now** |
+| **8A** | `[tool.noxpy.native]` schema v1 (`language = "c"`), C shim compilation (`-fPIC -fvisibility=hidden`), static lib/system lib/framework linking, fail-closed `thread-safety` policy, cache key hashing, `audit.py` single-export check | **Done (`tests/packaging/test_phase8a_native_c_shim.py`)** |
 | **8B** | Compiler-owned native dependency manifest (`UR-020`: `noxc expand --native-deps --json`), eliminating duplicated native configuration in `pyproject.toml` and OS-specific `.o` paths | Specified (`docs/upstream/ur020-compiler-native-dependency-manifest.md`) |
-| **8C** | Build system adapters for `zig` (`zig build-lib`), `cmake`, and `cargo` (`staticlib`), targeting same CPython/target triplet | Planned |
+| **8C** | Build system adapters for `cpp`, `zig` (`build-lib` / `build.zig`), `cmake`, and `cargo` (`staticlib`), targeting same CPython/target triplet | **Done (`tests/packaging/test_phase8c_build_adapters.py`)** |
 | **8D** | Portable shared library bundling (`.so` / `.dylib` / `.dll`), `@loader_path` / `$ORIGIN` rpath rewriting, and `audit.py` allowlisted wheel-local dependency validation | Planned |
 | **8E** | Automatic wrapper serialization for `thread-safety = "serialized"` and main-thread affinity enforcement for `"main-thread-only"` components | Planned |
 | **8F** | Multi-OS CI & PyPI wheel distribution for native-enabled packages | Planned |

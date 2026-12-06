@@ -149,9 +149,39 @@ cflags = ["-Wl,-rpath,/tmp"]
 enabled = true
 [[tool.noxpy.native.components]]
 name = "bad"
-language = "rust"
+language = "go"
 thread-safety = "thread-safe"
-sources = ["native/a.rs"]
+sources = ["native/a.go"]
+"""),
+            ("cmake missing source-dir", """
+[tool.noxpy.native]
+enabled = true
+[[tool.noxpy.native.components]]
+name = "bad_cm"
+language = "c"
+build-system = "cmake"
+thread-safety = "thread-safe"
+"""),
+            ("cargo wrong language", """
+[tool.noxpy.native]
+enabled = true
+[[tool.noxpy.native.components]]
+name = "bad_rs"
+language = "c"
+build-system = "cargo"
+source-dir = "native"
+thread-safety = "thread-safe"
+"""),
+            ("unsafe cmake-args", """
+[tool.noxpy.native]
+enabled = true
+[[tool.noxpy.native.components]]
+name = "bad_cm2"
+language = "c"
+build-system = "cmake"
+source-dir = "native"
+cmake-args = ["-DCMAKE_C_COMPILER=/tmp/evil;rm"]
+thread-safety = "thread-safe"
 """),
             ("duplicate component name", """
 [tool.noxpy.native]
@@ -211,6 +241,54 @@ include-dirs = ["native"]
             k1 = _compute_cache_key(**base_kw, native_inputs=collect_native_cache_inputs(root, cfg.native))
             h_file.write_text("#define VAL 2\n", encoding="utf-8")
             k2 = _compute_cache_key(**base_kw, native_inputs=collect_native_cache_inputs(root, cfg.native))
+            self.assertNotEqual(k1, k2)
+
+    def test_valid_phase8c_adapters_config_and_source_dir_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "rs_crate" / "src").mkdir(parents=True)
+            rs_lib = root / "rs_crate" / "src" / "lib.rs"
+            rs_lib.write_text("#[no_mangle] pub extern \"C\" fn f() -> i64 { 1 }\n", encoding="utf-8")
+            (root / "rs_crate" / "Cargo.toml").write_text("[package]\nname='r'\nversion='0.1.0'\n", encoding="utf-8")
+            (root / "cm_proj").mkdir()
+            (root / "cm_proj" / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.16)\n", encoding="utf-8")
+            (root / "zig_proj").mkdir()
+            (root / "zig_proj" / "mod.zig").write_text("export fn z() i64 { return 1; }\n", encoding="utf-8")
+            pp = _write_minimal_proj(
+                root,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "rs_comp"
+language = "rust"
+build-system = "cargo"
+source-dir = "rs_crate"
+artifact = "r"
+thread-safety = "thread-safe"
+
+[[tool.noxpy.native.components]]
+name = "cm_comp"
+language = "mixed"
+build-system = "cmake"
+source-dir = "cm_proj"
+cmake-args = ["-DENABLE_X=1"]
+thread-safety = "thread-safe"
+
+[[tool.noxpy.native.components]]
+name = "zig_comp"
+language = "zig"
+build-system = "zig"
+sources = ["zig_proj/mod.zig"]
+thread-safety = "thread-safe"
+""",
+            )
+            cfg = load_pyproject(pp)
+            self.assertEqual([c.build_system for c in cfg.native.components], ["cargo", "cmake", "zig"])
+            k1 = collect_native_cache_inputs(root, cfg.native)
+            rs_lib.write_text("#[no_mangle] pub extern \"C\" fn f() -> i64 { 2 }\n", encoding="utf-8")
+            k2 = collect_native_cache_inputs(root, cfg.native)
             self.assertNotEqual(k1, k2)
 
 

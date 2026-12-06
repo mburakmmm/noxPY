@@ -199,6 +199,16 @@ jobs:
           "${{ steps.py_gil.outputs.python-path }}" -m unittest discover -s tests/fuzz -v
           "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/unit/test_phase3_heap_types.py -v
           "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase1_wheels.py tests/packaging/test_phase2_packaging.py tests/packaging/test_phase3_classes.py tests/packaging/test_phase4_callbacks_async.py tests/packaging/test_phase5_buffers_atlas.py tests/packaging/test_phase6_arrow_noxen_subinterp.py tests/packaging/test_phase6_5_hardening.py tests/packaging/test_phase6_5_universal_packages.py tests/packaging/test_phase7b_ur016_ecosystem.py tests/stress/test_phase7a_soak.py -v
+      - name: Run Phase 8A/8C/8D/8E native dependency integration & thread-policy tests
+        env:
+          NOXPY_REQUIRE_NATIVE: "1"
+          NOXPY_PYTHON_315T: ${{ steps.py_ft.outputs.python-path }}
+        run: |
+          "${{ steps.py_gil.outputs.python-path }}" -m unittest \
+            tests/packaging/test_phase8a_native_c_shim.py \
+            tests/packaging/test_phase8c_build_adapters.py \
+            tests/packaging/test_phase8d_bundled_libs.py \
+            tests/packaging/test_phase8e_thread_policies.py -v
       - name: Verify pinned real upstream Noxen, Atlas & Nova E2E (3.15 + 3.15t)
         shell: bash
         env:
@@ -347,12 +357,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "noxpy build failed on $lbl (exit $LASTEXITCODE)" }
             $whl = (Get-ChildItem "$work\dist-$lbl\*-cp315-$abi-win_amd64.whl" | Select-Object -First 1).FullName
             if (-not $whl) { throw "Expected win_amd64 ($abi) wheel not found" }
+            & $py -m noxpy audit $whl --json
+            if ($LASTEXITCODE -ne 0) { throw "noxpy audit failed on $whl (exit $LASTEXITCODE)" }
             $vdir = "$work\venv-$lbl"
             uv venv --quiet --python $py $vdir
             uv pip install --quiet --python "$vdir\Scripts\python.exe" $whl
             & "$vdir\Scripts\python.exe" -c "import sys, hello; assert sys._is_gil_enabled() is $expGil; assert hello.add(20, 22) == 42; assert sys._is_gil_enabled() is $expGil; print('WIN_NOX_PYD_OK', '$abi', sys._is_gil_enabled())"
             if ($LASTEXITCODE -ne 0) { throw "Windows $lbl .pyd execution failed (exit $LASTEXITCODE)" }
           }
+      - name: Run Windows Phase 8A/8E native C shim & thread-policy tests
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}\python
+          NOXPY_REQUIRE_NATIVE: "1"
+          NOXPY_PYTHON_315T: ${{ steps.py_ft.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "${{ steps.py_gil.outputs.python-path }}" -m unittest tests/packaging/test_phase8a_native_c_shim.py tests/packaging/test_phase8e_thread_policies.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Windows Phase 8 native tests failed (exit $LASTEXITCODE)" }
 
   ci-summary:
     name: CI Gate Summary

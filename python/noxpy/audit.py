@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
+import io
 import os
 import re
 import struct
 import subprocess
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import _parse_requires_python_floor
 from .errors import DiagnosticLocation, NoxPyError
 
 ALLOWED_C_PY_IMPORTS = frozenset(
@@ -280,7 +285,15 @@ def _audit_linux(
 
     py_c_syms = [s for s in undefs if s.startswith("Py") or s.startswith("_Py")]
 
-    ldd_lines = [line.strip() for line in _run_tool(["ldd", str(so_path)], loc).splitlines() if line.strip()]
+    ldd_out = _run_tool(["ldd", str(so_path)], loc)
+    ldd_lines = [line.strip() for line in ldd_out.splitlines() if line.strip()]
+    not_found = [line for line in ldd_lines if "=> not found" in line]
+    if not_found:
+        raise NoxPyError(
+            "NPY-E-ABI",
+            f"Unresolved shared library dependency: {not_found}",
+            location=loc,
+        )
     deps = [line.split()[0] for line in ldd_lines]
     bad_deps = [
         d
@@ -293,6 +306,15 @@ def _audit_linux(
             f"Unexpected external Nox shared library dependency: {bad_deps}",
             location=loc,
         )
+    if allowed_bundled_libs:
+        dyn_out = _run_tool(["readelf", "-d", str(so_path)], loc)
+        rpath_lines = [ln for ln in dyn_out.splitlines() if "(RUNPATH)" in ln or "(RPATH)" in ln]
+        if not any("$ORIGIN/" in ln for ln in rpath_lines):
+            raise NoxPyError(
+                "NPY-E-ABI",
+                f"Bundled Linux extension missing $ORIGIN/ RPATH/RUNPATH entry: {rpath_lines}",
+                location=loc,
+            )
 
     if exports != [expected_c]:
         raise NoxPyError(
@@ -492,3 +514,143 @@ def audit_extension_binary(
         py_symbols=tuple(sorted(set(py_c_syms))),
         dependencies=tuple(deps),
     )
+
+
+@dataclass(frozen=True)
+class WheelAuditResult:
+    wheel_path: Path
+    wheel_sha256: str
+    tags: tuple[str, ...]
+    requires_python: str
+    extensions: tuple[str, ...]
+    bundled_libs: tuple[str, ...]
+    file_count: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "wheel_path": str(self.wheel_path),
+            "wheel_sha256": self.wheel_sha256,
+            "tags": list(self.tags),
+            "requires_python": self.requires_python,
+            "extensions": list(self.extensions),
+            "bundled_libs": list(self.bundled_libs),
+            "file_count": self.file_count,
+        }
+
+
+def audit_wheel_archive(wheel_path: str | Path) -> WheelAuditResult:
+    """Verify wheel metadata, `cp315-abi3/abi3t` tags, `RECORD` digests, and bundled native libs."""
+    path = Path(wheel_path)
+    loc = DiagnosticLocation(file=str(path))
+    if not path.is_file():
+        raise NoxPyError("NPY-E-ABI", f"Wheel archive not found: {path}", location=loc)
+
+    raw_bytes = path.read_bytes()
+    wheel_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+            names = [n for n in zf.namelist() if not n.endswith("/")]
+            dist_infos = sorted({n.split("/", 1)[0] for n in names if ".dist-info/" in n})
+            if len(dist_infos) != 1:
+                raise NoxPyError(
+                    "NPY-E-ABI",
+                    f"Expected exactly one .dist-info directory in wheel, found {dist_infos}",
+                    location=loc,
+                )
+            di = dist_infos[0]
+            wheel_file = f"{di}/WHEEL"
+            meta_file = f"{di}/METADATA"
+            record_file = f"{di}/RECORD"
+            for req in (wheel_file, meta_file, record_file):
+                if req not in names:
+                    raise NoxPyError("NPY-E-ABI", f"Wheel missing required metadata file: {req}", location=loc)
+
+            wheel_txt = zf.read(wheel_file).decode("utf-8", errors="replace")
+            tags = tuple(
+                line.split(":", 1)[1].strip()
+                for line in wheel_txt.splitlines()
+                if line.startswith("Tag:") and ":" in line
+            )
+            if not tags or not any(re.search(r"cp315-abi3t?\b", t) for t in tags):
+                raise NoxPyError(
+                    "NPY-E-ABI",
+                    f"Wheel does not declare CPython 3.15 abi3/abi3t Tag entries: {list(tags)}",
+                    location=loc,
+                )
+
+            meta_txt = zf.read(meta_file).decode("utf-8", errors="replace")
+            req_py = ""
+            for line in meta_txt.splitlines():
+                if line.startswith("Requires-Python:"):
+                    req_py = line.split(":", 1)[1].strip()
+                    break
+            _parse_requires_python_floor(req_py, loc)
+
+            record_txt = zf.read(record_file).decode("utf-8", errors="strict")
+            seen_in_record: set[str] = set()
+            for row in csv.reader(io.StringIO(record_txt)):
+                if not row:
+                    continue
+                if len(row) != 3:
+                    raise NoxPyError("NPY-E-ABI", f"Malformed RECORD row: {row!r}", location=loc)
+                arcname, digest_spec, size_spec = row
+                if arcname in seen_in_record:
+                    raise NoxPyError("NPY-E-ABI", f"Duplicate RECORD entry: {arcname}", location=loc)
+                seen_in_record.add(arcname)
+                if arcname == record_file:
+                    continue
+                if arcname not in names:
+                    raise NoxPyError("NPY-E-ABI", f"RECORD entry missing from wheel archive: {arcname}", location=loc)
+                member_bytes = zf.read(arcname)
+                expected_b64 = base64.urlsafe_b64encode(hashlib.sha256(member_bytes).digest()).rstrip(b"=").decode("ascii")
+                if digest_spec != f"sha256={expected_b64}":
+                    raise NoxPyError("NPY-E-ABI", f"RECORD SHA-256 mismatch for {arcname}", location=loc)
+                try:
+                    expected_size = int(size_spec)
+                except ValueError as exc:
+                    raise NoxPyError("NPY-E-ABI", f"Invalid RECORD byte size for {arcname}: {size_spec!r}", location=loc) from exc
+                if len(member_bytes) != expected_size:
+                    raise NoxPyError("NPY-E-ABI", f"RECORD size mismatch for {arcname}", location=loc)
+
+            missing_from_record = sorted(set(names) - seen_in_record)
+            if missing_from_record:
+                raise NoxPyError(
+                    "NPY-E-ABI",
+                    f"Wheel contains files unlisted in RECORD: {missing_from_record}",
+                    location=loc,
+                )
+
+            extensions: list[str] = []
+            bundled_libs: list[str] = []
+            for arcname in sorted(names):
+                if arcname.endswith((".abi3t.so", ".abi3.so", ".pyd")):
+                    extensions.append(arcname)
+                elif (
+                    ".libs/" in arcname
+                    or arcname.lower().endswith((".dll", ".dylib", ".so"))
+                ):
+                    if _is_nox_runtime_dep(arcname):
+                        raise NoxPyError(
+                            "NPY-E-ABI",
+                            f"Forbidden Nox runtime binary bundled inside wheel: {arcname}",
+                            location=loc,
+                        )
+                    if zf.getinfo(arcname).file_size == 0:
+                        raise NoxPyError("NPY-E-ABI", f"Bundled native library is empty: {arcname}", location=loc)
+                    bundled_libs.append(arcname)
+
+            if not extensions:
+                raise NoxPyError("NPY-E-ABI", "Wheel contains no compiled .abi3t.so/.abi3.so/.pyd extension", location=loc)
+
+            return WheelAuditResult(
+                wheel_path=path,
+                wheel_sha256=wheel_sha256,
+                tags=tags,
+                requires_python=req_py,
+                extensions=tuple(extensions),
+                bundled_libs=tuple(bundled_libs),
+                file_count=len(names),
+            )
+    except zipfile.BadZipFile as exc:
+        raise NoxPyError("NPY-E-ABI", f"Corrupt wheel zip archive: {path}", location=loc) from exc

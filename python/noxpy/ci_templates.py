@@ -25,6 +25,9 @@ def render_github_publish_workflow(
     required_platforms: tuple[str, ...],
     include_sdist: bool,
     require_attestation: bool,
+    native_enabled: bool = False,
+    native_build_systems: tuple[str, ...] = (),
+    module_name: str = "",
 ) -> str:
     """Render a least-privilege, SHA-pinned `.github/workflows/noxpy-release.yml`."""
     norm_dist = normalize_dist_name(distribution_name)
@@ -63,6 +66,47 @@ def render_github_publish_workflow(
     )
     aggregate_needs = "needs: [build-matrix, sdist]" if include_sdist else "needs: [build-matrix]"
     plat_list = ", ".join(required_platforms)
+    native_tools = [t for t in native_build_systems if t in ("cmake", "cargo", "zig")]
+    native_setup_ft = (
+        f"      - uses: {ACTION_SETUP_PYTHON}\n"
+        "        id: py_ft\n"
+        "        with:\n"
+        '          python-version: "3.15t"\n'
+        "          allow-prereleases: true\n"
+        if native_enabled
+        else ""
+    )
+    native_toolchain_step = (
+        "      - name: Verify required native build toolchains\n"
+        "        run: |\n"
+        f"          python -c \"import shutil, sys; req = {native_tools!r}; "
+        "missing = [t for t in req if not shutil.which(t)]; "
+        "assert not missing, f'Missing native toolchains: {missing}'; "
+        "print('Verified toolchains:', req)\"\n"
+        if native_enabled and native_tools
+        else ""
+    )
+    native_dual_verify_step = ""
+    if native_enabled and module_name:
+        native_dual_verify_step = (
+            "      - name: Verify native wheel on CPython 3.15 and 3.15t\n"
+            "        env:\n"
+            "          PY_FT: ${{ steps.py_ft.outputs.python-path }}\n"
+            "        run: |\n"
+            "          python -m pip install --quiet uv\n"
+            "          python -c \""
+            "import glob, os, subprocess, sys, tempfile; "
+            "whls = sorted(glob.glob('dist/*.whl')); "
+            "assert whls, 'No built wheels in dist/'; "
+            "td = tempfile.mkdtemp(prefix='noxpy-ci-verify-'); "
+            "[("
+            "subprocess.run([sys.executable, '-m', 'uv', 'venv', '--python', py, f'{td}/{lbl}'], check=True), "
+            "vpy := f'{td}/{lbl}/Scripts/python.exe' if sys.platform == 'win32' else f'{td}/{lbl}/bin/python', "
+            "subprocess.run([sys.executable, '-m', 'uv', 'pip', 'install', '--python', vpy, *whls], check=True), "
+            f"subprocess.run([vpy, '-c', f'import sys, {module_name}; assert getattr(sys, \\\"_is_gil_enabled\\\", lambda: True)() is {{exp}}'], check=True)"
+            ") for lbl, py, exp in (('315', sys.executable, True), ('315t', os.environ['PY_FT'], False))]"
+            "\"\n"
+        )
 
     return (
         f"name: NoxPy Downstream Release ({norm_dist})\n\n"
@@ -114,11 +158,17 @@ def render_github_publish_workflow(
         "    steps:\n"
         f"      - uses: {ACTION_CHECKOUT}\n"
         f"      - uses: {ACTION_SETUP_PYTHON}\n"
+        "        id: py_gil\n"
         "        with:\n"
         '          python-version: "3.15"\n'
         "          allow-prereleases: true\n"
+        f"{native_setup_ft}{native_toolchain_step}"
         "      - name: Build audited platform wheel\n"
         "        run: python -m noxpy build --release --out-dir dist --json\n"
+        "      - name: Audit built wheel archives\n"
+        "        run: |\n"
+        "          python -c \"import glob, subprocess, sys; whls = sorted(glob.glob('dist/*.whl')); assert whls, 'No wheels found'; [subprocess.run([sys.executable, '-m', 'noxpy', 'audit', w, '--json'], check=True) for w in whls]\"\n"
+        f"{native_dual_verify_step}"
         f"      - uses: {ACTION_UPLOAD_ARTIFACT}\n"
         "        with:\n"
         "          name: dist-${{ runner.os }}\n"
@@ -235,12 +285,18 @@ def generate_github_publish_workflow(
             location=loc,
         )
 
+    native_build_systems = (
+        tuple(sorted({comp.build_system for comp in cfg.native.components})) if cfg.native.enabled else ()
+    )
     content = render_github_publish_workflow(
         distribution_name=cfg.distribution_name,
         repository=repository,
         required_platforms=cfg.publish.required_platforms,
         include_sdist=cfg.publish.include_sdist,
         require_attestation=cfg.publish.require_attestation,
+        native_enabled=cfg.native.enabled,
+        native_build_systems=native_build_systems,
+        module_name=cfg.module_name,
     )
     if not dry_run:
         dest.parent.mkdir(parents=True, exist_ok=True)

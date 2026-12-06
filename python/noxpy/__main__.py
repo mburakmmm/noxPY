@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .audit import audit_wheel_archive
 from .build import (
     build_project_editable_wheel,
     build_project_sdist,
@@ -253,6 +254,18 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_audit(args: argparse.Namespace) -> int:
+    res = audit_wheel_archive(args.wheel)
+    if args.json:
+        sys.stdout.write(json.dumps(res.to_dict(), indent=2) + "\n")
+    else:
+        print(
+            f"Audited {res.wheel_path.name}: tags={','.join(res.tags)} "
+            f"ext={len(res.extensions)} bundled={len(res.bundled_libs)} sha256={res.wheel_sha256[:12]}"
+        )
+    return 0
+
+
 def _cmd_publish(args: argparse.Namespace) -> int:
     if args.pypi and args.testpypi:
         raise NoxPyError("NPY-E-CONFIG", "--pypi and --testpypi are mutually exclusive")
@@ -371,6 +384,11 @@ def main(argv: list[str] | None = None) -> int:
     p_clean.add_argument("project", nargs="?", default=".")
     p_clean.add_argument("--json", action="store_true")
     p_clean.set_defaults(func=_cmd_clean)
+
+    p_aud = sub.add_parser("audit", help="Audit a built cp315-abi3/abi3t wheel archive and bundled libs.")
+    p_aud.add_argument("wheel", help="Path to .whl file to audit.")
+    p_aud.add_argument("--json", action="store_true")
+    p_aud.set_defaults(func=_cmd_audit)
 
     args = parser.parse_args(argv)
     try:

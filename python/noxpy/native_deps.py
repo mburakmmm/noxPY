@@ -477,7 +477,7 @@ def compile_native_components(
         return NativeLinkInputs()
 
     root = proj_root.resolve()
-    stage_dir = work_dir / "bundled"
+    stage_dir = work_dir / libs_dir_name
 
     object_files: list[Path] = []
     static_libs: list[Path] = []

@@ -601,7 +601,7 @@ def _compile_and_audit_extension(
     cached_so = cache_entry / ext_fname
     cached_meta = cache_entry / "meta.json"
     cached_pyi = cache_entry / f"{cfg.leaf_name}.pyi"
-    cached_bundled_dir = cache_entry / "bundled"
+    cached_bundled_dir = cache_entry / libs_dir_name
 
     if use_cache and cached_so.is_file() and cached_meta.is_file():
         try:
@@ -868,9 +868,9 @@ def _compile_and_audit_extension(
         try:
             (tmp_cache / ext_fname).write_bytes(so_bytes)
             if bundled_payloads:
-                (tmp_cache / "bundled").mkdir(parents=True, exist_ok=True)
+                (tmp_cache / libs_dir_name).mkdir(parents=True, exist_ok=True)
                 for bname, bbytes in bundled_payloads:
-                    (tmp_cache / "bundled" / bname).write_bytes(bbytes)
+                    (tmp_cache / libs_dir_name / bname).write_bytes(bbytes)
             if pyi_src is not None:
                 (tmp_cache / f"{cfg.leaf_name}.pyi").write_text(pyi_src, encoding="utf-8")
             (tmp_cache / "meta.json").write_text(

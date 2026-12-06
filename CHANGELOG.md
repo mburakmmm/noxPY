@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a6] — 2026-12-06 (Fix Linux Bundled `$ORIGIN` Library Staging Path)
+
+### Fixed
+- **Live Linux `$ORIGIN/<dist>.libs` resolution during `ldd` audit:** Staged bundled shared libraries into `work_dir / <dist>.libs` in [`python/noxpy/native_deps.py`](python/noxpy/native_deps.py) and `.noxpy-cache/<key>/<dist>.libs` in [`python/noxpy/build.py`](python/noxpy/build.py) so `audit_extension_binary()` resolves `$ORIGIN/<dist>.libs/*.so` directly at compile and cache-hit time on Linux.
+
 ## [0.7.0a5] — 2026-12-06 (Phase 8.5: Native Thread-Safety, Reentrancy & Audit Hardening)
 
 ### Fixed & Hardened

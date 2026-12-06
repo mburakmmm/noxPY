@@ -1,16 +1,16 @@
 [build-system]
-requires = ["noxpy>=0.7.0a3"]
+requires = ["noxpy>=0.7.0a4"]
 build-backend = "noxpy.build"
 
 [project]
 name = "nox-prism"
-version = "2.0.0.post1"
-description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Prism color & image codec utilities"
+version = "2.0.0.post2"
+description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Prism color & JPEG/WebP/GIF/PNG codecs"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.15"
 authors = [{ name = "Melih Burak Memis" }]
-keywords = ["nox", "noxpy", "prism", "color", "srgb", "gif", "lzw", "png", "paeth", "free-threaded", "abi3t"]
+keywords = ["nox", "noxpy", "prism", "color", "srgb", "gif", "lzw", "png", "jpeg", "webp", "paeth", "free-threaded", "abi3t"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
@@ -47,3 +47,27 @@ repository = "pypi"
 trigger = "release-tag"
 include-sdist = true
 require-attestation = true
+
+[tool.noxpy.native]
+schema-version = 1
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "prism_native_unix"
+language = "c"
+build-system = "cmake"
+source-dir = "native"
+artifact = "prism_native"
+platforms = ["darwin", "linux"]
+linkage = "bundled"
+thread-safety = "thread-safe"
+
+[[tool.noxpy.native.components]]
+name = "prism_native_win"
+language = "c"
+platforms = ["win32"]
+linkage = "static"
+thread-safety = "thread-safe"
+sources = ["native/bindings/prism_native_shim.c", "native/prism_py_bridge.c"]
+include-dirs = ["native", "native/include"]
+defines = ["PRISM_HAVE_JPEG=0", "PRISM_HAVE_WEBP=0", "PRISM_HAVE_TIFF=0"]

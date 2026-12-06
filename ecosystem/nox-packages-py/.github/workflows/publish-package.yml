@@ -134,6 +134,18 @@ jobs:
         shell: bash
         run: |
           "${{ steps.py_gil.outputs.python-path }}" -m pip install --quiet uv "noxpy==${NOXPY_VERSION}"
+      - name: Install optional static codec libs for nox-prism
+        if: matrix.entry.pkg_name == 'nox-prism'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            brew install --quiet jpeg-turbo webp pkg-config
+            echo "PKG_CONFIG_PATH=/opt/homebrew/opt/jpeg-turbo/lib/pkgconfig:/opt/homebrew/opt/webp/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libjpeg-turbo8-dev libwebp-dev pkg-config
+          fi
       - name: Build native wheel and verify 3.15 + unforced 3.15t
         shell: bash
         run: |

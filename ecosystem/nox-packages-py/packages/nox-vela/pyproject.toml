@@ -1,0 +1,93 @@
+[build-system]
+requires = ["noxpy>=0.7.0a7"]
+build-backend = "noxpy.build"
+
+[project]
+name = "nox-vela"
+version = "0.20.0"
+description = "Native Python bindings (CPython 3.15+ abi3t, free-threaded) for Vela OS WebView & desktop platform shims"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.15"
+authors = [{ name = "Melih Burak Memis" }]
+keywords = ["nox", "noxpy", "vela", "webview", "gui", "desktop", "wkwebview", "webkitgtk", "webview2", "free-threaded", "abi3t"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C",
+  "Programming Language :: C++",
+  "Programming Language :: Objective C",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Software Development :: User Interfaces",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/mburakmmm/nox-packages-py/tree/main/packages/nox-vela"
+Repository = "https://github.com/mburakmmm/nox-packages-py"
+Upstream = "https://github.com/mburakmmm/vela"
+Issues = "https://github.com/mburakmmm/nox-packages-py/issues"
+
+[tool.noxpy]
+module-name = "nox_vela"
+source = "src/lib.nox"
+backend = "llvm"
+abi = "abi3t"
+free-threaded = true
+generate-stubs = true
+export = "public"
+
+[tool.noxpy.publish]
+enabled = true
+repository = "pypi"
+trigger = "release-tag"
+include-sdist = true
+require-attestation = true
+
+[tool.noxpy.native]
+schema-version = 1
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "vela_macos"
+language = "objc"
+platforms = ["darwin"]
+linkage = "static"
+thread-safety = "main-thread-only"
+sources = ["native/macos/vela_macos.m"]
+include-dirs = ["native/include"]
+frameworks = ["Cocoa", "WebKit", "Security"]
+
+[[tool.noxpy.native.components]]
+name = "vela_linux"
+language = "c"
+build-system = "cmake"
+source-dir = "native/linux"
+artifact = "vela_linux"
+platforms = ["linux"]
+linkage = "bundled"
+thread-safety = "main-thread-only"
+
+[[tool.noxpy.native.components]]
+name = "vela_windows"
+language = "cpp"
+build-system = "cmake"
+source-dir = "native/windows"
+artifact = "vela_windows"
+platforms = ["win32"]
+linkage = "bundled"
+thread-safety = "main-thread-only"
+
+[[tool.noxpy.native.components]]
+name = "vela_bridge"
+language = "c"
+linkage = "static"
+thread-safety = "main-thread-only"
+sources = ["native/vela_bridge.c"]
+include-dirs = ["native", "native/include"]

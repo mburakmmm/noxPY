@@ -1,0 +1,14 @@
+{
+  "name": "nox_vela_bridge",
+  "version": "0.20.0",
+  "source": "c",
+  "entry": "src/lib.nox",
+  "requires": [
+    {
+      "alias": "vela",
+      "repo": "https://github.com/mburakmmm/vela.git",
+      "ref": "e84af06cf9357fe6e9dd9abde0055c09ec9c3fbb",
+      "require_signed_commit": false
+    }
+  ]
+}

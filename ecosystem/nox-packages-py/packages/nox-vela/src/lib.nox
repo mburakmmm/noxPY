@@ -1,0 +1,291 @@
+import nox.ffi
+
+extern def vela_py_abi_version() -> i64 from "native/vela_bridge.o"
+extern def vela_py_capabilities() -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_backend(out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_last_error_code() -> i64 from "native/vela_bridge.o"
+extern def vela_py_last_error_message(out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_create() -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_destroy(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_create(host_handle: i64, title: str, width: i64, height: i64, flags: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_destroy(host_handle: i64, window_id: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_set_title(host_handle: i64, window_id: i64, title: str) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_set_bounds(host_handle: i64, window_id: i64, x: i64, y: i64, w: i64, h: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_set_state(host_handle: i64, window_id: i64, state_op: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_set_effect(host_handle: i64, window_id: i64, effect_kind: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_window_nav_generation(host_handle: i64, window_id: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_webview_load_url(host_handle: i64, window_id: i64, url: str) -> i64 from "native/vela_bridge.o"
+extern def vela_py_webview_set_zoom(host_handle: i64, window_id: i64, zoom_pct: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_webview_nav_action(host_handle: i64, window_id: i64, action: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_wake(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_pump_once(host_handle: i64, timeout_ms: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_platform_poll_event(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_kind(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_window_id(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_request_id(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_nav_gen(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_is_main_frame(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_origin(host_handle: i64, out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_payload(host_handle: i64, out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_event_ack(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_clipboard_get_text(host_handle: i64, out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_clipboard_set_text(host_handle: i64, text: str) -> i64 from "native/vela_bridge.o"
+extern def vela_py_screen_get_monitors_json(host_handle: i64, out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_screen_cursor_pos_json(host_handle: i64, out: ptr, cap: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_system_theme(host_handle: i64) -> i64 from "native/vela_bridge.o"
+extern def vela_py_host_lifecycle_roundtrip() -> i64 from "native/vela_bridge.o"
+
+
+@export
+def abi_version() -> int:
+    return int(vela_py_abi_version())
+
+
+@export
+def capabilities() -> int:
+    return int(vela_py_capabilities())
+
+
+@export
+def has_capability(flag: int) -> bool:
+    caps: int = int(vela_py_capabilities())
+    if flag <= 0:
+        return False
+    return (caps & flag) == flag
+
+
+@export
+def platform_backend() -> str:
+    cap: int = 128
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = ""
+    try:
+        rc: int = int(vela_py_platform_backend(buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def last_error_code() -> int:
+    return int(vela_py_last_error_code())
+
+
+@export
+def last_error_message() -> str:
+    cap: int = 512
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = ""
+    try:
+        rc: int = int(vela_py_last_error_message(buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def platform_create() -> int:
+    return int(vela_py_platform_create())
+
+
+@export
+def platform_destroy(host_handle: int) -> int:
+    return int(vela_py_platform_destroy(i64(host_handle)))
+
+
+@export
+def window_create(host_handle: int, title: str, width: int, height: int, flags: int = 1) -> int:
+    return int(vela_py_window_create(i64(host_handle), title, i64(width), i64(height), i64(flags)))
+
+
+@export
+def window_destroy(host_handle: int, window_id: int) -> int:
+    return int(vela_py_window_destroy(i64(host_handle), i64(window_id)))
+
+
+@export
+def window_set_title(host_handle: int, window_id: int, title: str) -> int:
+    return int(vela_py_window_set_title(i64(host_handle), i64(window_id), title))
+
+
+@export
+def window_set_bounds(host_handle: int, window_id: int, x: int, y: int, width: int, height: int) -> int:
+    return int(vela_py_window_set_bounds(i64(host_handle), i64(window_id), i64(x), i64(y), i64(width), i64(height)))
+
+
+@export
+def window_set_state(host_handle: int, window_id: int, state_op: int) -> int:
+    return int(vela_py_window_set_state(i64(host_handle), i64(window_id), i64(state_op)))
+
+
+@export
+def window_set_effect(host_handle: int, window_id: int, effect_kind: int) -> int:
+    return int(vela_py_window_set_effect(i64(host_handle), i64(window_id), i64(effect_kind)))
+
+
+@export
+def window_nav_generation(host_handle: int, window_id: int) -> int:
+    return int(vela_py_window_nav_generation(i64(host_handle), i64(window_id)))
+
+
+@export
+def webview_load_url(host_handle: int, window_id: int, url: str) -> int:
+    return int(vela_py_webview_load_url(i64(host_handle), i64(window_id), url))
+
+
+@export
+def webview_set_zoom(host_handle: int, window_id: int, zoom_pct: int) -> int:
+    return int(vela_py_webview_set_zoom(i64(host_handle), i64(window_id), i64(zoom_pct)))
+
+
+@export
+def webview_nav_action(host_handle: int, window_id: int, action: int) -> int:
+    return int(vela_py_webview_nav_action(i64(host_handle), i64(window_id), i64(action)))
+
+
+@export
+def platform_wake(host_handle: int) -> int:
+    return int(vela_py_platform_wake(i64(host_handle)))
+
+
+@export
+def platform_pump_once(host_handle: int, timeout_ms: int = 16) -> int:
+    return int(vela_py_platform_pump_once(i64(host_handle), i64(timeout_ms)))
+
+
+@export
+def platform_poll_event(host_handle: int) -> int:
+    return int(vela_py_platform_poll_event(i64(host_handle)))
+
+
+@export
+def event_kind(host_handle: int) -> int:
+    return int(vela_py_event_kind(i64(host_handle)))
+
+
+@export
+def event_window_id(host_handle: int) -> int:
+    return int(vela_py_event_window_id(i64(host_handle)))
+
+
+@export
+def event_request_id(host_handle: int) -> int:
+    return int(vela_py_event_request_id(i64(host_handle)))
+
+
+@export
+def event_nav_gen(host_handle: int) -> int:
+    return int(vela_py_event_nav_gen(i64(host_handle)))
+
+
+@export
+def event_is_main_frame(host_handle: int) -> bool:
+    return int(vela_py_event_is_main_frame(i64(host_handle))) != 0
+
+
+@export
+def event_origin(host_handle: int) -> str:
+    cap: int = 2048
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = ""
+    try:
+        rc: int = int(vela_py_event_origin(i64(host_handle), buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def event_payload(host_handle: int) -> str:
+    cap: int = 65536
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = ""
+    try:
+        rc: int = int(vela_py_event_payload(i64(host_handle), buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def event_ack(host_handle: int) -> int:
+    return int(vela_py_event_ack(i64(host_handle)))
+
+
+@export
+def clipboard_get_text(host_handle: int) -> str:
+    cap: int = 65536
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = ""
+    try:
+        rc: int = int(vela_py_clipboard_get_text(i64(host_handle), buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def clipboard_set_text(host_handle: int, text: str) -> int:
+    return int(vela_py_clipboard_set_text(i64(host_handle), text))
+
+
+@export
+def screen_get_monitors_json(host_handle: int) -> str:
+    cap: int = 16384
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = "[]"
+    try:
+        rc: int = int(vela_py_screen_get_monitors_json(i64(host_handle), buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def screen_cursor_pos_json(host_handle: int) -> str:
+    cap: int = 512
+    buf: ptr = nox.ffi.alloc(cap)
+    res: str = "{}"
+    try:
+        rc: int = int(vela_py_screen_cursor_pos_json(i64(host_handle), buf, i64(cap)))
+        if rc >= 0:
+            res = nox.ffi.cstr(buf)
+    except Exception as err:
+        nox.ffi.release(buf)
+        raise err
+    nox.ffi.release(buf)
+    return res
+
+
+@export
+def system_theme(host_handle: int) -> int:
+    return int(vela_py_system_theme(i64(host_handle)))
+
+
+@export
+def host_lifecycle_roundtrip() -> int:
+    return int(vela_py_host_lifecycle_roundtrip())

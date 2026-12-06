@@ -183,6 +183,17 @@ class NativeConfig:
     components: tuple[NativeComponentConfig, ...] = ()
 
 
+def resolve_native_thread_policy(native: NativeConfig) -> tuple[str, int]:
+    """Return effective `(policy_name, c_enum_code)` across all enabled native components."""
+    if not native.enabled or not native.components:
+        return ("thread-safe", 0)
+    if any(comp.thread_safety == "main-thread-only" for comp in native.components):
+        return ("main-thread-only", 2)
+    if any(comp.thread_safety == "serialized" for comp in native.components):
+        return ("serialized", 1)
+    return ("thread-safe", 0)
+
+
 @dataclass(frozen=True)
 class NoxPyProjectConfig:
     project_root: Path
@@ -761,13 +772,6 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
                         f"Native component {comp_name!r} with build-system='cargo' requires language='rust', got {lang!r}",
                         location=loc,
                     )
-
-            if nat_enabled and free_threaded and tsafe != "thread-safe":
-                raise NoxPyError(
-                    "NPY-E-THREAD",
-                    f"Free-threaded export refuses native component {comp_name!r} with thread-safety={tsafe!r}; only 'thread-safe' components are permitted until Phase 8E",
-                    location=loc,
-                )
 
             parsed_comps.append(
                 NativeComponentConfig(

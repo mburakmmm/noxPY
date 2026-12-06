@@ -1,6 +1,6 @@
 # ADR-0011: Universal Native Dependency Integration (Phase 8)
 
-- **Status:** Accepted (Phase 8A, 8C & 8D implemented; Phase 8B, 8E–8H staged)
+- **Status:** Accepted (Phase 8A, 8C, 8D & 8E implemented; Phase 8B, 8F–8H staged)
 - **Date:** 2026-12-06
 - **Context:** Pure-Nox frameworks (`noxen`, `nova`, `pulse`, `rune`, `feather`, `chronos`, `atlas`) compile to single-object LLVM output and link cleanly with NoxPy's audited CPython `3.15+` `abi3t` shim (`noxpy_shim.c`) and `noxrt`. However, ecosystem packages that declare C/C++/Zig/CMake native shims via `extern def ... from "..."` and `nox.json` `"source": "c" | "mixed"` (starting with `cipher/native/cipher_openssl_shim.c`, `prism/native/`, and desktop frameworks `aura` / `vela`) cannot run those native codepaths in Python unless NoxPy also compiles, links, isolates, and audits external native components.
 
@@ -14,7 +14,7 @@
 | **8B** | Compiler-owned native dependency manifest (`UR-020`: `noxc expand --native-deps --json`), eliminating duplicated native configuration in `pyproject.toml` and OS-specific `.o` paths | Specified (`docs/upstream/ur020-compiler-native-dependency-manifest.md`) |
 | **8C** | Build system adapters for `cpp`, `zig` (`build-lib` / `build.zig`), `cmake`, and `cargo` (`staticlib`), targeting same CPython/target triplet | **Done (`tests/packaging/test_phase8c_build_adapters.py`)** |
 | **8D** | Portable shared library bundling (`.so` / `.dylib` / `.dll`), `@loader_path` / `$ORIGIN` rpath rewriting, cache restoration, and `audit.py` allowlisted wheel-local dependency validation | **Done (`tests/packaging/test_phase8d_bundled_libs.py`)** |
-| **8E** | Automatic wrapper serialization for `thread-safety = "serialized"` and main-thread affinity enforcement for `"main-thread-only"` components | Planned |
+| **8E** | Automatic wrapper serialization for `thread-safety = "serialized"` and main-thread affinity enforcement for `"main-thread-only"` components | **Done (`tests/packaging/test_phase8e_thread_policies.py`)** |
 | **8F** | Multi-OS CI & PyPI wheel distribution for native-enabled packages | Planned |
 | **8G** | Full native pilots: `nox-cipher` (OpenSSL shim: HS/Ed25519/RSA/ES256) and `nox-prism` (libjpeg/libwebp/libtiff/zlib C/Zig codecs) | Pilot 1 (`cipher` OpenSSL) in 8A tests |
 | **8H** | Desktop/UI host-loop integration for `Aura` and `Vela` | Planned |
@@ -55,7 +55,7 @@ Strict validation rules:
 ### 4. Free-Threaded Safety Contract
 
 - `thread-safety` is mandatory per component; it defaults to fail-closed rather than silently claiming free-threaded safety.
-- While `[tool.noxpy].free-threaded = true` (the default `abi3t` path), Phase 8A rejects any enabled component whose `thread-safety != "thread-safe"` with `NPY-E-THREAD` until runtime serialization/main-thread dispatch adapters land in Phase 8E.
+- While `[tool.noxpy].free-threaded = true` (the default `abi3t` path), Phase 8E enforces component policies at runtime in `noxpy_shim.c` (`noxpy_module_ctx_acquire`/`noxpy_module_ctx_release*`): `"serialized"` acquires a per-module mutex (releasing the GIL while waiting) and `"main-thread-only"` rejects off-main-thread calls with `RuntimeError`.
 - External C code cannot be rescued from `abort()` or segmentation faults by Nox's OOM/overflow containment (`UR-015`).
 
 ### 5. Deterministic Caching

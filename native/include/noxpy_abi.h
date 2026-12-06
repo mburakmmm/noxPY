@@ -17,6 +17,13 @@
 #  endif
 #  include <windows.h>
 typedef CRITICAL_SECTION noxpy_mutex_t;
+typedef DWORD noxpy_thread_id_t;
+static inline noxpy_thread_id_t noxpy_thread_self(void) {
+    return GetCurrentThreadId();
+}
+static inline int noxpy_thread_equal(noxpy_thread_id_t a, noxpy_thread_id_t b) {
+    return a == b;
+}
 static inline int noxpy_mutex_init(noxpy_mutex_t *m) {
     InitializeCriticalSection(m);
     return 0;
@@ -37,6 +44,13 @@ static inline void noxpy_cpu_yield(void) {
 #  include <pthread.h>
 #  include <sched.h>
 typedef pthread_mutex_t noxpy_mutex_t;
+typedef pthread_t noxpy_thread_id_t;
+static inline noxpy_thread_id_t noxpy_thread_self(void) {
+    return pthread_self();
+}
+static inline int noxpy_thread_equal(noxpy_thread_id_t a, noxpy_thread_id_t b) {
+    return pthread_equal(a, b) != 0;
+}
 static inline int noxpy_mutex_init(noxpy_mutex_t *m) {
     return pthread_mutex_init(m, NULL);
 }
@@ -74,6 +88,13 @@ extern "C" {
 #define NOXPY_CTX_POOL_CAP 64
 #define NOXPY_CTX_SHARDS 16
 #define NOXPY_CTX_SHARD_CAP 4
+
+#define NOXPY_NATIVE_POLICY_THREAD_SAFE 0u
+#define NOXPY_NATIVE_POLICY_SERIALIZED 1u
+#define NOXPY_NATIVE_POLICY_MAIN_THREAD_ONLY 2u
+#ifndef NOXPY_NATIVE_THREAD_POLICY
+#  define NOXPY_NATIVE_THREAD_POLICY NOXPY_NATIVE_POLICY_THREAD_SAFE
+#endif
 
 #if defined(_MSC_VER)
 #  define NOXPY_THREAD_LOCAL __declspec(thread)
@@ -189,6 +210,10 @@ typedef struct NoxPyModuleState {
     noxpy_mutex_t retired_mu;
     int retired_mu_ready;
     NoxPyRetiredCtx *retired_head;
+    uint32_t native_thread_policy;
+    noxpy_thread_id_t main_thread_id;
+    noxpy_mutex_t native_serial_mu;
+    int native_serial_mu_ready;
 } NoxPyModuleState;
 
 /*

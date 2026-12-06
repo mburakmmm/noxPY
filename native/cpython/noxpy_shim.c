@@ -730,10 +730,21 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
     st->writable_proxy_type = NULL;
     st->owner_interp = PyInterpreterState_Get();
     st->owner_interp_id = noxpy_current_interp_id();
+    st->native_thread_policy = (uint32_t)(NOXPY_NATIVE_THREAD_POLICY);
+    st->main_thread_id = noxpy_thread_self();
+    st->native_serial_mu_ready = 0;
     st->retired_head = NULL;
     st->retired_mu_ready = (noxpy_mutex_init(&st->retired_mu) == 0) ? 1 : 0;
     if (!st->retired_mu_ready) {
         PyErr_SetString(PyExc_RuntimeError, "noxpy: failed to initialize retired context mutex");
+        atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
+        return -1;
+    }
+    st->native_serial_mu_ready = (noxpy_mutex_init(&st->native_serial_mu) == 0) ? 1 : 0;
+    if (!st->native_serial_mu_ready) {
+        noxpy_mutex_destroy(&st->retired_mu);
+        st->retired_mu_ready = 0;
+        PyErr_SetString(PyExc_RuntimeError, "noxpy: failed to initialize native serialization mutex");
         atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
         return -1;
     }
@@ -742,6 +753,8 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
         PyErr_SetString(
             PyExc_RuntimeError,
             "noxpy: linked Nox runtime lacks NOX_HOST_CAP_SUBINTERPRETERS");
+        noxpy_mutex_destroy(&st->native_serial_mu);
+        st->native_serial_mu_ready = 0;
         noxpy_mutex_destroy(&st->retired_mu);
         st->retired_mu_ready = 0;
         atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
@@ -749,6 +762,8 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
     }
     st->ext_refs = extref_table_create(ops);
     if (!st->ext_refs) {
+        noxpy_mutex_destroy(&st->native_serial_mu);
+        st->native_serial_mu_ready = 0;
         noxpy_mutex_destroy(&st->retired_mu);
         st->retired_mu_ready = 0;
         atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
@@ -760,6 +775,8 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
     if (create_and_init_context_with_tbl(ops, st->ext_refs, &warm) < 0) {
         extref_table_release(st->ext_refs);
         st->ext_refs = NULL;
+        noxpy_mutex_destroy(&st->native_serial_mu);
+        st->native_serial_mu_ready = 0;
         noxpy_mutex_destroy(&st->retired_mu);
         st->retired_mu_ready = 0;
         atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
@@ -858,6 +875,21 @@ int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
     }
     *out_ctx = NULL;
 
+    int took_serial_lock = 0;
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_MAIN_THREAD_ONLY) {
+        if (!noxpy_thread_equal(noxpy_thread_self(), st->main_thread_id)) {
+            PyErr_SetString(
+                PyExc_RuntimeError,
+                "noxpy: native component requires main-thread execution (thread-safety='main-thread-only')");
+            return -1;
+        }
+    } else if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
+        Py_BEGIN_ALLOW_THREADS
+        noxpy_mutex_lock(&st->native_serial_mu);
+        Py_END_ALLOW_THREADS
+        took_serial_lock = 1;
+    }
+
     NoxHostContext *ctx = NULL;
     uint32_t home = noxpy_thread_shard_idx();
     NoxPyCtxShard *hs = &st->pool_shards[home];
@@ -890,7 +922,13 @@ int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
         *out_ctx = ctx;
         return 0;
     }
-    return create_and_init_context_with_tbl(st->host_ops, st->ext_refs, out_ctx);
+    if (create_and_init_context_with_tbl(st->host_ops, st->ext_refs, out_ctx) < 0) {
+        if (took_serial_lock) {
+            noxpy_mutex_unlock(&st->native_serial_mu);
+        }
+        return -1;
+    }
+    return 0;
 }
 
 void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
@@ -929,6 +967,9 @@ void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
     if (!cached) {
         destroy_host_context(st->host_ops, ctx);
     }
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
+        noxpy_mutex_unlock(&st->native_serial_mu);
+    }
 }
 
 void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, NoxHostStatus rc) {
@@ -937,6 +978,9 @@ void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, 
     }
     if (rc == NOX_HOST_ERR_NOMEM || rc == NOX_HOST_ERR_STATE) {
         destroy_host_context(st->host_ops, ctx);
+        if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
+            noxpy_mutex_unlock(&st->native_serial_mu);
+        }
         return;
     }
     noxpy_module_ctx_release(st, ctx);
@@ -1009,6 +1053,10 @@ void noxpy_module_state_close(NoxPyModuleState *st) {
     if (st->retired_mu_ready) {
         noxpy_mutex_destroy(&st->retired_mu);
         st->retired_mu_ready = 0;
+    }
+    if (st->native_serial_mu_ready) {
+        noxpy_mutex_destroy(&st->native_serial_mu);
+        st->native_serial_mu_ready = 0;
     }
 
     NoxHostContext *local_ctxs[NOXPY_CTX_POOL_CAP];

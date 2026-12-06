@@ -25,7 +25,7 @@ from pathlib import Path
 from . import __version__
 from .audit import AuditResult, audit_extension_binary
 from .codegen import generate_c_adapter, generate_pyi
-from .config import DIST_NAME_RE, NoxPyProjectConfig, load_pyproject
+from .config import DIST_NAME_RE, NoxPyProjectConfig, load_pyproject, resolve_native_thread_policy
 from .errors import DiagnosticLocation, NoxPyError
 from .ir import IDENT_RE, ModuleIR, parse_upstream_metadata_json
 from .lockfile import compute_lock_digest
@@ -526,6 +526,7 @@ def _compute_cache_key(
     plat_tag: str,
     abi_tag: str = "abi3.abi3t",
     native_inputs: tuple[tuple[str, bytes], ...] = (),
+    native_policy: str = "thread-safe",
 ) -> str:
     h = hashlib.sha256()
     parts: list[bytes] = [
@@ -538,6 +539,7 @@ def _compute_cache_key(
         b"release=1" if release else b"release=0",
         plat_tag.encode("utf-8"),
         f"abi={abi_tag}".encode("utf-8"),
+        f"native_policy={native_policy}".encode("utf-8"),
         (Path(__file__).resolve().parent / "codegen.py").read_bytes(),
         (Path(__file__).resolve().parent / "ir.py").read_bytes(),
         pyproject_bytes,
@@ -577,6 +579,7 @@ def _compile_and_audit_extension(
 
     libs_dir_name = f"{normalize_dist_name(cfg.distribution_name)}.libs"
     native_inputs = collect_native_cache_inputs(proj_root, cfg.native)
+    policy_name, policy_code = resolve_native_thread_policy(cfg.native)
 
     cache_key = _compute_cache_key(
         noxc_sha=noxc_sha,
@@ -591,6 +594,7 @@ def _compile_and_audit_extension(
         plat_tag=plat_tag,
         abi_tag=abi_tag,
         native_inputs=native_inputs,
+        native_policy=policy_name,
     )
     cache_root = proj_root / ".noxpy-cache"
     cache_entry = cache_root / cache_key
@@ -662,6 +666,7 @@ def _compile_and_audit_extension(
             "-Wall",
             "-Wextra",
             "-Werror",
+            f"-DNOXPY_NATIVE_THREAD_POLICY={policy_code}u",
             f"-I{native_root / 'include'}",
             f"-I{nox_inc}",
             f"-I{py_inc}",

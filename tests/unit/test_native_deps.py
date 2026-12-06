@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 from noxpy.build import _compute_cache_key  # noqa: E402
-from noxpy.config import load_pyproject  # noqa: E402
+from noxpy.config import load_pyproject, resolve_native_thread_policy  # noqa: E402
 from noxpy.errors import NoxPyError  # noqa: E402
 from noxpy.native_deps import collect_native_cache_inputs  # noqa: E402
 
@@ -78,10 +78,33 @@ libraries = ["m"]
             self.assertIn("native/shim.c", inputs)
             self.assertIn("native/shim.h", inputs)
 
-    def test_rejects_non_thread_safe_when_free_threaded(self) -> None:
+    def test_parses_serialized_and_main_thread_only_policies_when_free_threaded(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            pp = _write_minimal_proj(
+            pp_ser = _write_minimal_proj(
+                root,
+                free_threaded=True,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "fast_c"
+language = "c"
+thread-safety = "thread-safe"
+sources = ["native/fast.c"]
+
+[[tool.noxpy.native.components]]
+name = "legacy_c"
+language = "c"
+thread-safety = "serialized"
+sources = ["native/legacy.c"]
+""",
+            )
+            cfg_ser = load_pyproject(pp_ser)
+            self.assertEqual(resolve_native_thread_policy(cfg_ser.native), ("serialized", 1))
+
+            pp_main = _write_minimal_proj(
                 root,
                 free_threaded=True,
                 extra_toml="""
@@ -93,21 +116,6 @@ name = "legacy_c"
 language = "c"
 thread-safety = "serialized"
 sources = ["native/legacy.c"]
-""",
-            )
-            with self.assertRaises(NoxPyError) as ctx:
-                load_pyproject(pp)
-            self.assertEqual(ctx.exception.code, "NPY-E-THREAD")
-
-    def test_rejects_main_thread_only_when_free_threaded(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            pp = _write_minimal_proj(
-                root,
-                free_threaded=True,
-                extra_toml="""
-[tool.noxpy.native]
-enabled = true
 
 [[tool.noxpy.native.components]]
 name = "ui_shim"
@@ -116,9 +124,43 @@ thread-safety = "main-thread-only"
 sources = ["native/ui.c"]
 """,
             )
+            cfg_main = load_pyproject(pp_main)
+            self.assertEqual(resolve_native_thread_policy(cfg_main.native), ("main-thread-only", 2))
+
+            pp_missing = _write_minimal_proj(
+                root,
+                free_threaded=True,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "bad_c"
+language = "c"
+sources = ["native/bad.c"]
+""",
+            )
             with self.assertRaises(NoxPyError) as ctx:
-                load_pyproject(pp)
-            self.assertEqual(ctx.exception.code, "NPY-E-THREAD")
+                load_pyproject(pp_missing)
+            self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
+
+            pp_invalid = _write_minimal_proj(
+                root,
+                free_threaded=True,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "bad_c"
+language = "c"
+thread-safety = "unsafe"
+sources = ["native/bad.c"]
+""",
+            )
+            with self.assertRaises(NoxPyError) as ctx2:
+                load_pyproject(pp_invalid)
+            self.assertEqual(ctx2.exception.code, "NPY-E-CONFIG")
 
     def test_rejects_unknown_keys_traversal_unsafe_flags_duplicates_and_bad_lang(self) -> None:
         cases = [

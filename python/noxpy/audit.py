@@ -11,6 +11,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -642,6 +643,61 @@ def audit_wheel_archive(wheel_path: str | Path) -> WheelAuditResult:
 
             if not extensions:
                 raise NoxPyError("NPY-E-ABI", "Wheel contains no compiled .abi3t.so/.abi3.so/.pyd extension", location=loc)
+
+            if bundled_libs:
+                bundled_basenames = {Path(b).name for b in bundled_libs}
+                with tempfile.TemporaryDirectory(prefix="noxpy-wheel-audit-") as td:
+                    td_path = Path(td)
+                    for b_arc in bundled_libs:
+                        b_bytes = zf.read(b_arc)
+                        is_macho = len(b_bytes) >= 4 and b_bytes[:4] in (
+                            b"\xcf\xfa\xed\xfe",
+                            b"\xfe\xed\xfa\xcf",
+                            b"\xca\xfe\xba\xbe",
+                            b"\xbe\xba\xfe\xca",
+                        )
+                        is_elf = len(b_bytes) >= 64 and b_bytes[:4] == b"\x7fELF"
+                        if sys.platform == "darwin" and b_arc.endswith(".dylib") and is_macho:
+                            tmp_lib = td_path / Path(b_arc).name
+                            tmp_lib.write_bytes(b_bytes)
+                            ot_lines = [
+                                ln.strip()
+                                for ln in _run_tool(["otool", "-L", str(tmp_lib)], loc).splitlines()[1:]
+                                if ln.strip()
+                            ]
+                            bad_b = []
+                            for ln in ot_lines:
+                                dep = ln.split()[0]
+                                if dep.startswith(("/usr/lib/", "/System/Library/Frameworks/", "@loader_path/", "@rpath/")):
+                                    continue
+                                if Path(dep).name in bundled_basenames and dep.startswith("@loader_path/"):
+                                    continue
+                                bad_b.append(dep)
+                            if bad_b:
+                                raise NoxPyError(
+                                    "NPY-E-ABI",
+                                    f"Bundled library {b_arc} has non-portable dynamic dependencies: {bad_b}",
+                                    location=loc,
+                                )
+                        elif sys.platform.startswith("linux") and (b_arc.endswith(".so") or ".so." in Path(b_arc).name) and is_elf:
+                            tmp_lib = td_path / Path(b_arc).name
+                            tmp_lib.write_bytes(b_bytes)
+                            ldd_lines = [
+                                ln.strip()
+                                for ln in _run_tool(["ldd", str(tmp_lib)], loc).splitlines()
+                                if ln.strip()
+                            ]
+                            bad_b = [
+                                ln
+                                for ln in ldd_lines
+                                if "=> not found" in ln or _is_nox_runtime_dep(ln.split()[0])
+                            ]
+                            if bad_b:
+                                raise NoxPyError(
+                                    "NPY-E-ABI",
+                                    f"Bundled library {b_arc} has unresolved or forbidden dependencies: {bad_b}",
+                                    location=loc,
+                                )
 
             return WheelAuditResult(
                 wheel_path=path,

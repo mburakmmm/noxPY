@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0a5] — 2026-12-06 (Phase 8.5: Native Thread-Safety, Reentrancy & Audit Hardening)
+
+### Fixed & Hardened
+- **Unified native thread-policy enforcement across all entry points (P0-1):** Moved `serialized` and `main-thread-only` checks from `noxpy_module_ctx_acquire` to `noxpy_module_lease_acquire`/`noxpy_module_lease_release` and synchronized `noxpy_obj_enter_call`/`noxpy_obj_leave_call` in [`native/cpython/noxpy_shim.c`](native/cpython/noxpy_shim.c) (`python/noxpy/_native/` mirrored), covering top-level functions, handle-returning functions, async functions, constructors, methods, properties, and iterators while rejecting non-`thread-safe` components in subinterpreters (`owner_interp_id > 0`).
+- **True OS main-thread detection (P0-2):** Added `noxpy_is_os_main_thread()` (`pthread_main_np()` on macOS, `getpid() == syscall(SYS_gettid)` on Linux) in [`native/include/noxpy_abi.h`](native/include/noxpy_abi.h) so `main-thread-only` modules cannot accidentally latch onto a worker thread during import or off-main execution.
+- **Serialized callback reentrancy deadlock prevention (P0-3):** Added a thread-local reentrancy stack (`g_noxpy_serial_stack`) inside `noxpy_module_lease_acquire` to raise `RuntimeError` cleanly instead of deadlocking when a serialized native call reenters the same module through a Python callback.
+- **Deep bundled-library audit & unskipped CI adapters (P0-4):** Extended `audit_wheel_archive()` in [`python/noxpy/audit.py`](python/noxpy/audit.py) to inspect bundled Mach-O/ELF shared libraries via `otool -L`/`ldd`, and made CMake static/bundled tests in [`tests/packaging/test_phase8c_build_adapters.py`](tests/packaging/test_phase8c_build_adapters.py) and [`tests/packaging/test_phase8d_bundled_libs.py`](tests/packaging/test_phase8d_bundled_libs.py) self-contained without sibling repo dependencies.
+
 ## [0.7.0a4] — 2026-12-06 (Phase 8: Universal Native Dependency Integration)
 
 ### Added

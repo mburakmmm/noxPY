@@ -10,6 +10,10 @@
 #  define Py_TARGET_ABI3T 0x030F0000
 #endif
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE
+#endif
+
 #include <Python.h>
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -23,6 +27,9 @@ static inline noxpy_thread_id_t noxpy_thread_self(void) {
 }
 static inline int noxpy_thread_equal(noxpy_thread_id_t a, noxpy_thread_id_t b) {
     return a == b;
+}
+static inline int noxpy_is_os_main_thread(noxpy_thread_id_t fallback_main_id) {
+    return noxpy_thread_equal(noxpy_thread_self(), fallback_main_id);
 }
 static inline int noxpy_mutex_init(noxpy_mutex_t *m) {
     InitializeCriticalSection(m);
@@ -43,6 +50,10 @@ static inline void noxpy_cpu_yield(void) {
 #else
 #  include <pthread.h>
 #  include <sched.h>
+#  if defined(__linux__)
+#    include <sys/syscall.h>
+#    include <unistd.h>
+#  endif
 typedef pthread_mutex_t noxpy_mutex_t;
 typedef pthread_t noxpy_thread_id_t;
 static inline noxpy_thread_id_t noxpy_thread_self(void) {
@@ -50,6 +61,17 @@ static inline noxpy_thread_id_t noxpy_thread_self(void) {
 }
 static inline int noxpy_thread_equal(noxpy_thread_id_t a, noxpy_thread_id_t b) {
     return pthread_equal(a, b) != 0;
+}
+static inline int noxpy_is_os_main_thread(noxpy_thread_id_t fallback_main_id) {
+#  if defined(__APPLE__)
+    (void)fallback_main_id;
+    return pthread_main_np() == 1;
+#  elif defined(__linux__)
+    (void)fallback_main_id;
+    return (long)getpid() == syscall(SYS_gettid);
+#  else
+    return noxpy_thread_equal(noxpy_thread_self(), fallback_main_id);
+#  endif
 }
 static inline int noxpy_mutex_init(noxpy_mutex_t *m) {
     return pthread_mutex_init(m, NULL);

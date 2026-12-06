@@ -1860,7 +1860,7 @@ def _emit_class_c_wrappers(
     return lines
 
 
-def _emit_c_function_adapter(fn: ExportedFunctionIR, *, use_ex: bool = False) -> list[str]:
+def _emit_c_function_adapter(fn: ExportedFunctionIR, *, leaf: str = "unused", use_ex: bool = False) -> list[str]:
     return _emit_module_or_class_callable(
         c_func_name=f"noxpy_wrap_{fn.name}",
         py_name=fn.name,
@@ -1868,7 +1868,7 @@ def _emit_c_function_adapter(fn: ExportedFunctionIR, *, use_ex: bool = False) ->
         params=fn.params,
         return_type=fn.return_type,
         return_marshal=fn.return_marshal,
-        leaf="unused",
+        leaf=leaf,
         first_arg_is_cls=False,
         has_phase3_state=False,
         class_policy_map={},
@@ -1958,7 +1958,7 @@ def generate_c_adapter(ir: ModuleIR) -> str:
             lines.append("}")
             lines.append("")
         for fn in ir.functions:
-            lines.extend(_emit_c_function_adapter(fn, use_ex=uses_host_obj))
+            lines.extend(_emit_c_function_adapter(fn, leaf=leaf, use_ex=uses_host_obj))
 
         lines.append(f"static PyMethodDef noxpy_methods_{leaf}[] = {{")
         for fn in ir.functions:

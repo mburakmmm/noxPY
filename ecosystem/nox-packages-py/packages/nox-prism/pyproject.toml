@@ -1,5 +1,5 @@
 [build-system]
-requires = ["noxpy>=0.7.0a4"]
+requires = ["noxpy>=0.7.0a5"]
 build-backend = "noxpy.build"
 
 [project]

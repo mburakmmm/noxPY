@@ -233,8 +233,6 @@ assert getattr(sys, "_is_gil_enabled", lambda: True)() is exp
     def test_cmake_prism_native_shim_dual_mode(self) -> None:
         if NOXC is None or UV is None or PY315T is None or CMAKE is None:
             self.skipTest("requires noxc, uv, python3.15t, and cmake")
-        if not (PRISM_NATIVE / "bindings" / "prism_native_shim.c").is_file():
-            self.skipTest(f"sibling prism/native repo not present at {PRISM_NATIVE}")
 
         with tempfile.TemporaryDirectory(prefix="noxpy-p8c-cmake-") as td:
             tmp = Path(td)
@@ -242,8 +240,14 @@ assert getattr(sys, "_is_gil_enabled", lambda: True)() is exp
             (proj / "src").mkdir(parents=True)
             (proj / "native" / "include").mkdir(parents=True)
             (proj / "native" / "bindings").mkdir(parents=True)
-            shutil.copy2(PRISM_NATIVE / "include" / "prism_native_abi.h", proj / "native" / "include" / "prism_native_abi.h")
-            shutil.copy2(PRISM_NATIVE / "bindings" / "prism_native_shim.c", proj / "native" / "bindings" / "prism_native_shim.c")
+            (proj / "native" / "include" / "prism_native_abi.h").write_text(
+                "#ifndef PRISM_NATIVE_ABI_H\n#define PRISM_NATIVE_ABI_H\n#include <stdint.h>\nuint32_t prism_native_abi_version(void);\n#endif\n",
+                encoding="utf-8",
+            )
+            (proj / "native" / "bindings" / "prism_native_shim.c").write_text(
+                '#include "prism_native_abi.h"\nuint32_t prism_native_abi_version(void) { return 1u; }\n',
+                encoding="utf-8",
+            )
             (proj / "native" / "CMakeLists.txt").write_text(
                 """
 cmake_minimum_required(VERSION 3.16)

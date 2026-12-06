@@ -128,6 +128,7 @@ int64_t c_overlap_seen(void) {
                 encoding="utf-8",
             )
             (proj / "src" / "lib.nox").write_text(
+                'from nox.host import HostObject\n'
                 'extern def c_bump_non_atomic(spin: i64) -> i64 from "native/serial_shim.o"\n'
                 'extern def c_read_counter() -> i64 from "native/serial_shim.o"\n'
                 'extern def c_overlap_seen() -> i64 from "native/serial_shim.o"\n\n'
@@ -139,7 +140,10 @@ int64_t c_overlap_seen(void) {
                 "    return int(c_read_counter())\n\n"
                 "@export\n"
                 "def overlaps() -> int:\n"
-                "    return int(c_overlap_seen())\n",
+                "    return int(c_overlap_seen())\n\n"
+                "@export\n"
+                "def invoke_cb(cb: HostObject) -> int:\n"
+                "    return cb.call0().as_int()\n",
                 encoding="utf-8",
             )
             (proj / "nox.json").write_text(
@@ -206,6 +210,14 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
 
 assert nat_serial.overlaps() == 0, f"expected 0 overlaps, got {nat_serial.overlaps()}"
 assert nat_serial.count() == 1200, f"expected 1200, got {nat_serial.count()}"
+assert nat_serial.invoke_cb(lambda: 7) == 7
+reent_exc = None
+try:
+    nat_serial.invoke_cb(lambda: nat_serial.bump(1))
+except RuntimeError as exc:
+    reent_exc = exc
+assert reent_exc is not None and "reentrant" in str(reent_exc).lower(), f"expected reentrancy RuntimeError, got {reent_exc!r}"
+assert nat_serial.count() == 1200
 assert getattr(sys, "_is_gil_enabled", lambda: True)() is exp_gil
 """
             _run_dual_mode(wres.wheel_path, verify)
@@ -232,6 +244,13 @@ int64_t c_ui_ping(int64_t x) {
             )
             (proj / "src" / "lib.nox").write_text(
                 'extern def c_ui_ping(x: i64) -> i64 from "native/ui_shim.o"\n\n'
+                "@export\n"
+                "class Panel:\n"
+                "    tag: int\n\n"
+                "    def __init__(self, tag: int) -> None:\n"
+                "        self.tag = tag\n\n"
+                "    def ping(self) -> int:\n"
+                "        return int(c_ui_ping(i64(self.tag)))\n\n"
                 "@export\n"
                 "def ui_ping(x: int) -> int:\n"
                 "    return int(c_ui_ping(i64(x)))\n",
@@ -292,6 +311,8 @@ exp_gil = sys.argv[1] == "1"
 assert getattr(sys, "_is_gil_enabled", lambda: True)() is exp_gil
 
 assert nat_mainui.ui_ping(41) == 42
+panel = nat_mainui.Panel(10)
+assert panel.ping() == 11
 
 worker_exc = []
 def worker() -> None:
@@ -299,17 +320,27 @@ def worker() -> None:
         nat_mainui.ui_ping(1)
     except BaseException as exc:
         worker_exc.append(exc)
+    try:
+        panel.ping()
+    except BaseException as exc:
+        worker_exc.append(exc)
+    try:
+        nat_mainui.Panel(2)
+    except BaseException as exc:
+        worker_exc.append(exc)
 
 t = threading.Thread(target=worker)
 t.start()
 t.join()
 
-assert len(worker_exc) == 1, f"expected exception from worker thread, got {worker_exc!r}"
-assert isinstance(worker_exc[0], RuntimeError), f"expected RuntimeError, got {type(worker_exc[0])}: {worker_exc[0]!r}"
-assert "main-thread" in str(worker_exc[0]).lower(), f"unexpected error text: {worker_exc[0]!r}"
+assert len(worker_exc) == 3, f"expected 3 worker rejections (fn, method, ctor), got {worker_exc!r}"
+for exc in worker_exc:
+    assert isinstance(exc, RuntimeError), f"expected RuntimeError, got {type(exc)}: {exc!r}"
+    assert "main-thread" in str(exc).lower(), f"unexpected error text: {exc!r}"
 
 # Main thread still works after worker rejection
 assert nat_mainui.ui_ping(99) == 100
+assert panel.ping() == 11
 assert getattr(sys, "_is_gil_enabled", lambda: True)() is exp_gil
 """
             _run_dual_mode(wres.wheel_path, verify)

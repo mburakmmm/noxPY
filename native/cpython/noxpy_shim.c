@@ -732,6 +732,21 @@ int noxpy_module_state_init(NoxPyModuleState *st, const NoxPyHostOps *ops) {
     st->owner_interp_id = noxpy_current_interp_id();
     st->native_thread_policy = (uint32_t)(NOXPY_NATIVE_THREAD_POLICY);
     st->main_thread_id = noxpy_thread_self();
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_MAIN_THREAD_ONLY &&
+        !noxpy_is_os_main_thread(st->main_thread_id)) {
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "noxpy: main-thread-only native module must be imported on the OS main thread");
+        atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
+        return -1;
+    }
+    if (st->owner_interp_id > 0 && st->native_thread_policy != NOXPY_NATIVE_POLICY_THREAD_SAFE) {
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "noxpy: non-thread-safe native component ('serialized'/'main-thread-only') is not permitted in subinterpreters");
+        atomic_store_explicit(&st->lifecycle, NOXPY_MOD_CLOSED, memory_order_release);
+        return -1;
+    }
     st->native_serial_mu_ready = 0;
     st->retired_head = NULL;
     st->retired_mu_ready = (noxpy_mutex_init(&st->retired_mu) == 0) ? 1 : 0;
@@ -835,6 +850,38 @@ int noxpy_module_state_clear(NoxPyModuleState *st) {
     return 0;
 }
 
+#define NOXPY_SERIAL_STACK_CAP 8
+static NOXPY_THREAD_LOCAL const NoxPyModuleState *g_noxpy_serial_stack[NOXPY_SERIAL_STACK_CAP];
+static NOXPY_THREAD_LOCAL int g_noxpy_serial_depth = 0;
+
+static int noxpy_serial_stack_contains(const NoxPyModuleState *st) {
+    for (int i = 0; i < g_noxpy_serial_depth; i++) {
+        if (g_noxpy_serial_stack[i] == st) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void noxpy_serial_stack_push(const NoxPyModuleState *st) {
+    if (g_noxpy_serial_depth < NOXPY_SERIAL_STACK_CAP) {
+        g_noxpy_serial_stack[g_noxpy_serial_depth++] = st;
+    }
+}
+
+static void noxpy_serial_stack_pop(const NoxPyModuleState *st) {
+    for (int i = g_noxpy_serial_depth - 1; i >= 0; i--) {
+        if (g_noxpy_serial_stack[i] == st) {
+            for (int j = i; j < g_noxpy_serial_depth - 1; j++) {
+                g_noxpy_serial_stack[j] = g_noxpy_serial_stack[j + 1];
+            }
+            g_noxpy_serial_depth--;
+            g_noxpy_serial_stack[g_noxpy_serial_depth] = NULL;
+            return;
+        }
+    }
+}
+
 int noxpy_module_lease_acquire(NoxPyModuleState *st) {
     if (!st) {
         PyErr_SetString(PyExc_SystemError, "noxpy: NULL module state");
@@ -850,11 +897,37 @@ int noxpy_module_lease_acquire(NoxPyModuleState *st) {
         return -1;
     }
 
+    int took_serial = 0;
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_MAIN_THREAD_ONLY) {
+        if (!noxpy_is_os_main_thread(st->main_thread_id)) {
+            PyErr_SetString(
+                PyExc_RuntimeError,
+                "noxpy: native component requires main-thread execution (thread-safety='main-thread-only')");
+            return -1;
+        }
+    } else if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
+        if (noxpy_serial_stack_contains(st)) {
+            PyErr_SetString(
+                PyExc_RuntimeError,
+                "noxpy: reentrant call into serialized native module is forbidden (prevents deadlock)");
+            return -1;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        noxpy_mutex_lock(&st->native_serial_mu);
+        Py_END_ALLOW_THREADS
+        noxpy_serial_stack_push(st);
+        took_serial = 1;
+    }
+
     atomic_fetch_add_explicit(&st->active_calls, 1, memory_order_acq_rel);
     /* Re-check lifecycle after incrementing active_calls to close the check-then-act window. */
     lc = atomic_load_explicit(&st->lifecycle, memory_order_acquire);
     if (lc != NOXPY_MOD_READY) {
         atomic_fetch_sub_explicit(&st->active_calls, 1, memory_order_release);
+        if (took_serial) {
+            noxpy_serial_stack_pop(st);
+            noxpy_mutex_unlock(&st->native_serial_mu);
+        }
         PyErr_SetString(PyExc_RuntimeError, "noxpy: module entered shutdown concurrently");
         return -1;
     }
@@ -866,6 +939,10 @@ void noxpy_module_lease_release(NoxPyModuleState *st) {
         return;
     }
     atomic_fetch_sub_explicit(&st->active_calls, 1, memory_order_release);
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
+        noxpy_serial_stack_pop(st);
+        noxpy_mutex_unlock(&st->native_serial_mu);
+    }
 }
 
 int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
@@ -874,21 +951,6 @@ int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
         return -1;
     }
     *out_ctx = NULL;
-
-    int took_serial_lock = 0;
-    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_MAIN_THREAD_ONLY) {
-        if (!noxpy_thread_equal(noxpy_thread_self(), st->main_thread_id)) {
-            PyErr_SetString(
-                PyExc_RuntimeError,
-                "noxpy: native component requires main-thread execution (thread-safety='main-thread-only')");
-            return -1;
-        }
-    } else if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
-        Py_BEGIN_ALLOW_THREADS
-        noxpy_mutex_lock(&st->native_serial_mu);
-        Py_END_ALLOW_THREADS
-        took_serial_lock = 1;
-    }
 
     NoxHostContext *ctx = NULL;
     uint32_t home = noxpy_thread_shard_idx();
@@ -922,13 +984,7 @@ int noxpy_module_ctx_acquire(NoxPyModuleState *st, NoxHostContext **out_ctx) {
         *out_ctx = ctx;
         return 0;
     }
-    if (create_and_init_context_with_tbl(st->host_ops, st->ext_refs, out_ctx) < 0) {
-        if (took_serial_lock) {
-            noxpy_mutex_unlock(&st->native_serial_mu);
-        }
-        return -1;
-    }
-    return 0;
+    return create_and_init_context_with_tbl(st->host_ops, st->ext_refs, out_ctx);
 }
 
 void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
@@ -967,9 +1023,6 @@ void noxpy_module_ctx_release(NoxPyModuleState *st, NoxHostContext *ctx) {
     if (!cached) {
         destroy_host_context(st->host_ops, ctx);
     }
-    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
-        noxpy_mutex_unlock(&st->native_serial_mu);
-    }
 }
 
 void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, NoxHostStatus rc) {
@@ -978,9 +1031,6 @@ void noxpy_module_ctx_release_status(NoxPyModuleState *st, NoxHostContext *ctx, 
     }
     if (rc == NOX_HOST_ERR_NOMEM || rc == NOX_HOST_ERR_STATE) {
         destroy_host_context(st->host_ops, ctx);
-        if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED && st->native_serial_mu_ready) {
-            noxpy_mutex_unlock(&st->native_serial_mu);
-        }
         return;
     }
     noxpy_module_ctx_release(st, ctx);
@@ -3479,7 +3529,27 @@ int noxpy_obj_enter_call(
         return -1;
     }
     NoxPyModuleState *st = (NoxPyModuleState *)PyModule_GetState(data->owner_module);
-    if (!st || noxpy_module_lease_acquire(st) < 0) {
+    if (!st) {
+        noxpy_mutex_unlock(&data->lock);
+        PyErr_SetString(PyExc_SystemError, "noxpy: missing module state on native object");
+        return -1;
+    }
+    if (st->native_thread_policy == NOXPY_NATIVE_POLICY_SERIALIZED) {
+        noxpy_mutex_unlock(&data->lock);
+        if (noxpy_module_lease_acquire(st) < 0) {
+            return -1;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        noxpy_mutex_lock(&data->lock);
+        Py_END_ALLOW_THREADS
+        if (data->closed || !data->owner_ctx || data->handle == 0 || !data->owner_module || !data->host_ops ||
+            (data->host_ops->handle_is_valid && data->host_ops->handle_is_valid(data->owner_ctx, data->handle) == 0)) {
+            noxpy_mutex_unlock(&data->lock);
+            noxpy_module_lease_release(st);
+            PyErr_SetString(PyExc_ValueError, "noxpy: operation on closed or invalid native object");
+            return -1;
+        }
+    } else if (noxpy_module_lease_acquire(st) < 0) {
         noxpy_mutex_unlock(&data->lock);
         return -1;
     }
@@ -3492,14 +3562,12 @@ void noxpy_obj_leave_call(NoxPyObjectData *data) {
     if (!data) {
         return;
     }
-    if (data->owner_module) {
-        NoxPyModuleState *st = (NoxPyModuleState *)PyModule_GetState(data->owner_module);
-        if (st) {
-            noxpy_module_lease_release(st);
-        }
-    }
+    NoxPyModuleState *st = data->owner_module ? (NoxPyModuleState *)PyModule_GetState(data->owner_module) : NULL;
     if (data->lock_ready) {
         noxpy_mutex_unlock(&data->lock);
+    }
+    if (st) {
+        noxpy_module_lease_release(st);
     }
 }
 

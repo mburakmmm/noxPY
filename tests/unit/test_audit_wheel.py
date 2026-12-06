@@ -141,6 +141,22 @@ class TestAuditWheelAndLinuxElf(unittest.TestCase):
                 )
             self.assertIn("$ORIGIN/", str(ctx2.exception))
 
+    def test_wheel_audit_rejects_non_portable_bundled_macho_dep(self) -> None:
+        if sys.platform != "darwin":
+            self.skipTest("darwin bundled Mach-O dependency audit check")
+        with tempfile.TemporaryDirectory() as td:
+            whl = _write_synthetic_wheel(
+                Path(td) / "demo-0.1.0-cp315-abi3.abi3t-macosx_14_0_arm64.whl",
+                tag="cp315-abi3-macosx_14_0_arm64\nTag: cp315-abi3t-macosx_14_0_arm64",
+                extra_files={"demo.libs/libprism_native.dylib": b"\xcf\xfa\xed\xfe" + b"\x00" * 64},
+            )
+            fake_otool = "libprism_native.dylib:\n\t@loader_path/libprism_native.dylib\n\t/opt/homebrew/opt/jpeg-turbo/lib/libjpeg.8.dylib\n"
+            with mock.patch("noxpy.audit._run_tool", return_value=fake_otool):
+                with self.assertRaises(NoxPyError) as ctx:
+                    audit_wheel_archive(whl)
+            self.assertEqual(ctx.exception.code, "NPY-E-ABI")
+            self.assertIn("non-portable", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

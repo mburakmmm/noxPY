@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
+from noxpy.audit import audit_wheel_archive  # noqa: E402
 from noxpy.build import build_project_wheel  # noqa: E402
 
 
@@ -59,8 +60,6 @@ class TestPhase8dBundledSharedLibs(unittest.TestCase):
     def test_cmake_bundled_shared_lib_portable_wheel_dual_mode(self) -> None:
         if NOXC is None or UV is None or CMAKE is None or PY315T is None:
             self.skipTest("requires noxc, uv, cmake, and python3.15t")
-        if not (PRISM_NATIVE / "bindings" / "prism_native_shim.c").is_file():
-            self.skipTest(f"sibling prism/native repo not present at {PRISM_NATIVE}")
 
         dist_dir = Path(tempfile.mkdtemp(prefix="noxpy-p8d-dist-"))
         try:
@@ -69,13 +68,13 @@ class TestPhase8dBundledSharedLibs(unittest.TestCase):
                 (proj / "src").mkdir(parents=True)
                 (proj / "native" / "include").mkdir(parents=True)
                 (proj / "native" / "bindings").mkdir(parents=True)
-                shutil.copy2(
-                    PRISM_NATIVE / "include" / "prism_native_abi.h",
-                    proj / "native" / "include" / "prism_native_abi.h",
+                (proj / "native" / "include" / "prism_native_abi.h").write_text(
+                    "#ifndef PRISM_NATIVE_ABI_H\n#define PRISM_NATIVE_ABI_H\n#include <stdint.h>\nuint32_t prism_native_abi_version(void);\n#endif\n",
+                    encoding="utf-8",
                 )
-                shutil.copy2(
-                    PRISM_NATIVE / "bindings" / "prism_native_shim.c",
-                    proj / "native" / "bindings" / "prism_native_shim.c",
+                (proj / "native" / "bindings" / "prism_native_shim.c").write_text(
+                    '#include "prism_native_abi.h"\nuint32_t prism_native_abi_version(void) { return 1u; }\n',
+                    encoding="utf-8",
                 )
                 (proj / "native" / "CMakeLists.txt").write_text(
                     """
@@ -141,6 +140,8 @@ thread-safety = "thread-safe"
 
                 expected_sym = "_PyModExport_prism_dyn" if sys.platform == "darwin" else "PyModExport_prism_dyn"
                 self.assertEqual(wres1.audit.exports, (expected_sym,))
+                waud = audit_wheel_archive(wres2.wheel_path)
+                self.assertEqual(len(waud.bundled_libs), 1)
 
                 with zipfile.ZipFile(wres1.wheel_path) as zf:
                     names = zf.namelist()

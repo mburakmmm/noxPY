@@ -36,7 +36,7 @@ concurrency:
 
 env:
   NOX_VERSION: "v2.2.137"
-  NOXPY_VERSION: "0.7.0a4"
+  NOXPY_VERSION: "0.7.0a5"
 
 jobs:
   resolve:

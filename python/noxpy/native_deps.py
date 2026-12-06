@@ -10,12 +10,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import NativeComponentConfig, NativeConfig
+from .config import NativeComponentConfig, NativeConfig, native_component_matches_platform
 from .errors import DiagnosticLocation, NoxPyError
 
 HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx"})
 SOURCE_DIR_SUFFIXES = HEADER_SUFFIXES | frozenset(
-    {".c", ".cc", ".cpp", ".cxx", ".zig", ".rs", ".toml", ".lock", ".txt", ".cmake"}
+    {".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".zig", ".rs", ".toml", ".lock", ".txt", ".cmake"}
 )
 SKIP_SOURCE_DIR_PARTS = frozenset({".git", "build", "target", "zig-out", ".zig-cache", "__pycache__"})
 
@@ -39,6 +39,8 @@ def collect_native_cache_inputs(proj_root: Path, native_cfg: NativeConfig) -> tu
     root = proj_root.resolve()
     seen: dict[str, bytes] = {}
     for comp in native_cfg.components:
+        if not native_component_matches_platform(comp):
+            continue
         for rel in (*comp.sources, *comp.static_libs, *comp.shared_libs):
             fp = (root / rel).resolve()
             if fp.is_file():
@@ -240,8 +242,28 @@ def _compile_direct_c_or_cpp(
     work_dir: Path,
     release: bool,
 ) -> tuple[list[Path], list[str]]:
-    compiler = _find_cpp_compiler(cc, comp.name) if comp.language == "cpp" else cc
-    std_flag = "-std=c++17" if comp.language == "cpp" else "-std=c11"
+    if comp.language in ("objc", "objcpp") and sys.platform != "darwin":
+        raise NoxPyError(
+            "NPY-E-CONFIG",
+            f"Objective-C/C++ direct compilation for {comp.name!r} is only supported on macOS (darwin)",
+            location=DiagnosticLocation(file=str(root / "pyproject.toml")),
+        )
+    if comp.language == "cpp":
+        compiler = _find_cpp_compiler(cc, comp.name)
+        lang_flags = ["-std=c++17"]
+        extra_libs = ["c++"] if sys.platform == "darwin" else (["stdc++"] if sys.platform.startswith("linux") else [])
+    elif comp.language == "objc":
+        compiler = cc
+        lang_flags = ["-x", "objective-c", "-fobjc-arc", "-std=c11"]
+        extra_libs = []
+    elif comp.language == "objcpp":
+        compiler = _find_cpp_compiler(cc, comp.name)
+        lang_flags = ["-x", "objective-c++", "-fobjc-arc", "-std=c++17"]
+        extra_libs = ["c++"]
+    else:
+        compiler = cc
+        lang_flags = ["-std=c11"]
+        extra_libs = []
     obj_ext = ".obj" if sys.platform == "win32" else ".o"
     opt_flag = "-O2" if release else "-O1"
 
@@ -257,7 +279,7 @@ def _compile_direct_c_or_cpp(
         inc_flags.append(f"-I{inc_dir}")
 
     flags = [
-        std_flag,
+        *lang_flags,
         opt_flag,
         *([] if release else ["-g"]),
         "-Wall",
@@ -288,13 +310,7 @@ def _compile_direct_c_or_cpp(
         )
         objs.append(out_o)
 
-    extra_libs: list[str] = []
-    if comp.language == "cpp" and comp.sources:
-        if sys.platform == "darwin":
-            extra_libs.append("c++")
-        elif sys.platform.startswith("linux"):
-            extra_libs.append("stdc++")
-    return objs, extra_libs
+    return objs, (extra_libs if comp.sources else [])
 
 
 def _compile_zig(
@@ -494,7 +510,9 @@ def compile_native_components(
         link_shared_libs.append(link_tgt)
 
     for comp in native_cfg.components:
-        if comp.build_system == "direct" and comp.language in ("c", "cpp"):
+        if not native_component_matches_platform(comp):
+            continue
+        if comp.build_system == "direct" and comp.language in ("c", "cpp", "objc", "objcpp"):
             objs, auto_libs = _compile_direct_c_or_cpp(root, comp, cc=cc, work_dir=work_dir, release=release)
             object_files.extend(objs)
             for alib in auto_libs:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,12 +51,14 @@ ALLOWED_NATIVE_COMPONENT_KEYS = frozenset(
         "libraries",
         "library-dirs",
         "frameworks",
+        "platforms",
         "linkage",
         "thread-safety",
     }
 )
-ALLOWED_NATIVE_LANGUAGES = frozenset({"c", "cpp", "zig", "rust", "mixed"})
+ALLOWED_NATIVE_LANGUAGES = frozenset({"c", "cpp", "objc", "objcpp", "zig", "rust", "mixed"})
 ALLOWED_NATIVE_BUILD_SYSTEMS = frozenset({"direct", "cmake", "zig", "cargo"})
+ALLOWED_NATIVE_PLATFORMS = frozenset({"darwin", "linux", "win32"})
 ALLOWED_NATIVE_LINKAGES = frozenset({"static", "system", "bundled"})
 ALLOWED_NATIVE_THREAD_SAFETY = frozenset({"thread-safe", "serialized", "main-thread-only"})
 NATIVE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.:/+@-]*)?$")
@@ -172,8 +175,18 @@ class NativeComponentConfig:
     libraries: tuple[str, ...] = ()
     library_dirs: tuple[str, ...] = ()
     frameworks: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
     linkage: str = "static"
     thread_safety: str = "thread-safe"
+
+
+def native_component_matches_platform(comp: NativeComponentConfig, plat: str | None = None) -> bool:
+    """Return True if component targets the active host platform (empty `platforms` matches all)."""
+    if not comp.platforms:
+        return True
+    raw_plat = sys.platform if plat is None else plat
+    norm = "linux" if raw_plat.startswith("linux") else raw_plat
+    return norm in comp.platforms
 
 
 @dataclass(frozen=True)
@@ -183,13 +196,14 @@ class NativeConfig:
     components: tuple[NativeComponentConfig, ...] = ()
 
 
-def resolve_native_thread_policy(native: NativeConfig) -> tuple[str, int]:
-    """Return effective `(policy_name, c_enum_code)` across all enabled native components."""
-    if not native.enabled or not native.components:
+def resolve_native_thread_policy(native: NativeConfig, *, platform: str | None = None) -> tuple[str, int]:
+    """Return effective `(policy_name, c_enum_code)` across active platform native components."""
+    active = [comp for comp in native.components if native_component_matches_platform(comp, platform)]
+    if not native.enabled or not active:
         return ("thread-safe", 0)
-    if any(comp.thread_safety == "main-thread-only" for comp in native.components):
+    if any(comp.thread_safety == "main-thread-only" for comp in active):
         return ("main-thread-only", 2)
-    if any(comp.thread_safety == "serialized" for comp in native.components):
+    if any(comp.thread_safety == "serialized" for comp in active):
         return ("serialized", 1)
     return ("thread-safe", 0)
 
@@ -732,8 +746,36 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
             libraries = _parse_comp_tokens(comp_tbl, comp_name, "libraries", NATIVE_LIB_RE)
             frameworks = _parse_comp_tokens(comp_tbl, comp_name, "frameworks", NATIVE_FRAMEWORK_RE)
 
+            platforms_raw = comp_tbl.get("platforms")
+            platforms: tuple[str, ...] = ()
+            if platforms_raw is not None:
+                if (
+                    not isinstance(platforms_raw, list)
+                    or not platforms_raw
+                    or not all(isinstance(p, str) and p.strip() for p in platforms_raw)
+                ):
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"native.components[{comp_name!r}].platforms must be a non-empty list of platform strings",
+                        location=loc,
+                    )
+                platforms = tuple(p.strip() for p in platforms_raw)
+                if len(set(platforms)) != len(platforms):
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"native.components[{comp_name!r}].platforms must not contain duplicates",
+                        location=loc,
+                    )
+                bad_np = [p for p in platforms if p not in ALLOWED_NATIVE_PLATFORMS]
+                if bad_np:
+                    raise NoxPyError(
+                        "NPY-E-CONFIG",
+                        f"Unsupported platforms for {comp_name!r}: {bad_np} (expected subset of {sorted(ALLOWED_NATIVE_PLATFORMS)})",
+                        location=loc,
+                    )
+
             if bsys == "direct":
-                if lang not in {"c", "cpp", "zig"}:
+                if lang not in {"c", "cpp", "objc", "objcpp", "zig"}:
                     raise NoxPyError(
                         "NPY-E-CONFIG",
                         f"Native component {comp_name!r} with build-system='direct' does not support language={lang!r}",
@@ -790,6 +832,7 @@ def load_pyproject(pyproject_path: str | Path) -> NoxPyProjectConfig:
                     libraries=libraries,
                     library_dirs=library_dirs,
                     frameworks=frameworks,
+                    platforms=platforms,
                     linkage=linkage,
                     thread_safety=tsafe,
                 )

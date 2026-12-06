@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 from noxpy.build import _compute_cache_key  # noqa: E402
-from noxpy.config import load_pyproject, resolve_native_thread_policy  # noqa: E402
+from noxpy.config import load_pyproject, native_component_matches_platform, resolve_native_thread_policy  # noqa: E402
 from noxpy.errors import NoxPyError  # noqa: E402
 from noxpy.native_deps import collect_native_cache_inputs  # noqa: E402
 
@@ -370,6 +370,63 @@ thread-safety = "thread-safe"
             shlib.write_bytes(b"v2")
             c2 = collect_native_cache_inputs(root, cfg.native)
             self.assertNotEqual(c1, c2)
+
+    def test_objc_frameworks_and_platform_filtering_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "native" / "mac").mkdir(parents=True)
+            (root / "native" / "mac" / "ui.m").write_text("// objc\n", encoding="utf-8")
+            pp = _write_minimal_proj(
+                root,
+                free_threaded=True,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+
+[[tool.noxpy.native.components]]
+name = "ui_mac"
+language = "objc"
+platforms = ["darwin"]
+frameworks = ["Cocoa", "WebKit"]
+thread-safety = "main-thread-only"
+sources = ["native/mac/ui.m"]
+
+[[tool.noxpy.native.components]]
+name = "ui_linux"
+language = "c"
+platforms = ["linux"]
+libraries = ["webkit2gtk-4.1"]
+thread-safety = "serialized"
+sources = ["native/linux_does_not_need_to_exist_on_mac.c"]
+""",
+            )
+            cfg = load_pyproject(pp)
+            self.assertEqual(cfg.native.components[0].language, "objc")
+            self.assertEqual(cfg.native.components[0].platforms, ("darwin",))
+            self.assertEqual(cfg.native.components[0].frameworks, ("Cocoa", "WebKit"))
+            self.assertTrue(native_component_matches_platform(cfg.native.components[0], "darwin"))
+            self.assertFalse(native_component_matches_platform(cfg.native.components[0], "linux"))
+            self.assertTrue(native_component_matches_platform(cfg.native.components[1], "linux2"))
+            self.assertEqual(resolve_native_thread_policy(cfg.native, platform="darwin"), ("main-thread-only", 2))
+            self.assertEqual(resolve_native_thread_policy(cfg.native, platform="linux"), ("serialized", 1))
+            self.assertEqual(resolve_native_thread_policy(cfg.native, platform="win32"), ("thread-safe", 0))
+
+            bad_plat = _write_minimal_proj(
+                root,
+                extra_toml="""
+[tool.noxpy.native]
+enabled = true
+[[tool.noxpy.native.components]]
+name = "bad_p"
+language = "objc"
+platforms = ["solaris"]
+thread-safety = "main-thread-only"
+sources = ["native/mac/ui.m"]
+""",
+            )
+            with self.assertRaises(NoxPyError) as ctx:
+                load_pyproject(bad_plat)
+            self.assertEqual(ctx.exception.code, "NPY-E-CONFIG")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # ADR-0011: Universal Native Dependency Integration (Phase 8)
 
-- **Status:** Accepted (Phase 8A, 8C, 8D, 8E, 8F & 8G implemented; Phase 8B & 8H staged)
+- **Status:** Accepted (Phase 8A, 8C–8H implemented; Phase 8B `UR-020` awaiting upstream `noxc`)
 - **Date:** 2026-12-06
 - **Context:** Pure-Nox frameworks (`noxen`, `nova`, `pulse`, `rune`, `feather`, `chronos`, `atlas`) compile to single-object LLVM output and link cleanly with NoxPy's audited CPython `3.15+` `abi3t` shim (`noxpy_shim.c`) and `noxrt`. However, ecosystem packages that declare C/C++/Zig/CMake native shims via `extern def ... from "..."` and `nox.json` `"source": "c" | "mixed"` (starting with `cipher/native/cipher_openssl_shim.c`, `prism/native/`, and desktop frameworks `aura` / `vela`) cannot run those native codepaths in Python unless NoxPy also compiles, links, isolates, and audits external native components.
 
@@ -17,7 +17,7 @@
 | **8E** | Automatic wrapper serialization for `thread-safety = "serialized"` and main-thread affinity enforcement for `"main-thread-only"` components | **Done (`tests/packaging/test_phase8e_thread_policies.py`)** |
 | **8F** | Multi-OS CI & PyPI wheel distribution for native-enabled packages | **Done (`audit_wheel_archive`, `noxpy audit`, `ci_templates.py`, `.github/workflows/ci.yml`)** |
 | **8G** | Full native pilots: `nox-cipher` (OpenSSL shim: HS/Ed25519/RSA/ES256) and `nox-prism` (libjpeg/libwebp C codecs) | **Done (`tests/packaging/test_phase8g_ecosystem_pilots.py`)** |
-| **8H** | Desktop/UI host-loop integration for `Aura` and `Vela` | Planned |
+| **8H** | Desktop/UI host-loop integration (`objc`/`objcpp` ARC, `platforms` filtering, `main-thread-only` Vela macOS Cocoa/WebKit pilot, architecture guide) | **Done (`tests/packaging/test_phase8h_desktop_objc_vela.py`)** |
 
 ### 2. Closed `[tool.noxpy.native]` Schema v1
 
